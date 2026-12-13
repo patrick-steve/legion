@@ -22,6 +22,7 @@ export type LegionOptions = {
   selfCheckTimeoutMs?: number;
   /** Grace period before Legion starts a run Jira did not start (default 20s). */
   watcherGraceMs?: number;
+  pairingLimiter?: ServerOptions["pairingLimiter"];
 };
 
 export type Legion = {
@@ -60,6 +61,7 @@ export function createLegion(options: LegionOptions): Legion {
     log,
     jiraFetch: options.jiraFetch,
     authMiddleware: options.authMiddleware,
+    pairingLimiter: options.pairingLimiter,
     isOnline: (tenantId, unitId) => hub.isOnline(tenantId, unitId),
   });
   const http = createHttpServer(app);

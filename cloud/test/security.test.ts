@@ -9,7 +9,7 @@ test("every Jira-facing route rejects requests without a valid Forge Invocation 
   await new Promise<void>((resolve) => legion.http.listen(0, "127.0.0.1", resolve));
   t.after(() => legion.close());
   const base = `http://127.0.0.1:${(legion.http.address() as AddressInfo).port}`;
-  for (const path of ["/a2a/test-rig", "/a2a/simulation-server", "/forge/agent-assignment", "/forge/machines", "/forge/self-check", "/forge/admin/pair-bridge", "/forge/admin/overview", "/forge/admin/settings"]) {
+  for (const path of ["/a2a/test-rig", "/a2a/simulation-server", "/forge/agent-assignment", "/forge/machines", "/forge/self-check", "/forge/admin/pairing-code", "/forge/admin/overview", "/forge/admin/settings"]) {
     const response = await fetch(`${base}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer not-a-real-token" },

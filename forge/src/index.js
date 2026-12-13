@@ -83,7 +83,7 @@ export const commentedTrigger = trigger(onCommented, "commented");
 // --- admin page --------------------------------------------------------------
 const resolver = new Resolver();
 resolver.define("overview", () => cloud("/forge/admin/overview", {}));
-resolver.define("pairBridge", ({ payload }) => cloud("/forge/admin/pair-bridge", { label: payload?.label }));
+resolver.define("pairingCode", ({ payload }) => cloud("/forge/admin/pairing-code", { label: payload?.label }));
 resolver.define("saveSettings", ({ payload }) => cloud("/forge/admin/settings", payload ?? {}));
 resolver.define("selfCheck", ({ payload }) => cloud("/forge/self-check", { unitId: payload?.unitId }));
 export const adminResolver = resolver.getDefinitions();

@@ -31,7 +31,7 @@ function App() {
   const [overview, setOverview] = useState();
   const [error, setError] = useState();
   const [bridgeLabel, setBridgeLabel] = useState("");
-  const [token, setToken] = useState();
+  const [pairing, setPairing] = useState();
   const [busy, setBusy] = useState(false);
   const [checkResult, setCheckResult] = useState();
 
@@ -50,8 +50,8 @@ function App() {
   const pair = async () => {
     setBusy(true);
     try {
-      const result = await invoke("pairBridge", { label: bridgeLabel || "Bridge" });
-      setToken(result.token);
+      const result = await invoke("pairingCode", { label: bridgeLabel || "Bridge" });
+      setPairing(result);
     } catch (reason) {
       setError(String(reason?.message ?? reason));
     } finally {
@@ -140,7 +140,7 @@ function App() {
                 ],
               };
             })}
-            emptyView="No units connected yet. Pair a Bridge below."
+            emptyView="No machines connected yet. Connect one below."
           />
           <Label labelFor={`operators-${machineClass.key}`}>Who can run it (leave empty for everyone)</Label>
           <UserPicker
@@ -153,23 +153,29 @@ function App() {
         </Stack>
       ))}
 
-      <Heading as="h2">Connect machines</Heading>
+      <Heading as="h2">Connect a machine</Heading>
       <Text>
-        Run Legion Bridge on a computer next to the machines. It connects out to Legion, so no firewall changes are needed.
-        Create a pairing token and paste it into the Bridge's config.
+        Legion Bridge runs on the computer next to the machine and uses the software the machine already has. It connects
+        out to Legion, so no firewall changes are needed, and you never copy a password.
       </Text>
       <Inline space="space.100" alignBlock="end">
         <Box>
-          <Label labelFor="bridge-label">Bridge name</Label>
+          <Label labelFor="bridge-label">Name of that computer</Label>
           <Textfield id="bridge-label" placeholder="Lab PC" onChange={(event) => setBridgeLabel(event.target.value)} />
         </Box>
         <Button appearance="primary" isDisabled={busy} onClick={pair}>
-          Create pairing token
+          Get a pairing code
         </Button>
       </Inline>
-      {token && (
-        <SectionMessage appearance="information" title="Pairing token (shown once)">
-          <Code>{token}</Code>
+      {pairing && (
+        <SectionMessage appearance="information" title={`Your pairing code: ${pairing.code}`}>
+          <Stack space="space.100">
+            <Text>On the computer next to the machine, run:</Text>
+            <Code>{`npx legion-bridge --code ${pairing.code}`}</Code>
+            <Text>
+              The code works once and lasts {pairing.minutes} minutes. The machine then appears on this page.
+            </Text>
+          </Stack>
         </SectionMessage>
       )}
     </Stack>

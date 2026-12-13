@@ -33,3 +33,28 @@ test("a token source falls back to the request's own token", () => {
   now = 20_000_000; // everything expired: still try the original rather than nothing
   assert.equal(source(), jwt(60));
 });
+
+test("credentials stored before hashing are converted on start-up and keep working", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { Store } = await import("../src/store.ts");
+  const dir = mkdtempSync(join(tmpdir(), "legion-store-"));
+  const path = join(dir, "legion.db");
+  try {
+    new Store(path).close(); // today's schema
+    const old = new DatabaseSync(path);
+    old.prepare("INSERT INTO bridges (token, tenant_id, label, created_at) VALUES ('lb_old', 't1', 'PC', '2026-12-09')").run();
+    old.close();
+    const store = new Store(path);
+    assert.equal(store.bridgeTenant("lb_old"), "t1");
+    const db = new DatabaseSync(path);
+    const stored = (db.prepare("SELECT token FROM bridges").get() as { token: string }).token;
+    db.close();
+    assert.match(stored, /^sha256:/);
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

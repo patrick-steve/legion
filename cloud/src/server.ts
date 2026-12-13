@@ -7,6 +7,8 @@
 //   Legion starts the run if Jira does not (automation rules, other apps)
 // - POST /forge/comment           a person commented; may answer a machine's question
 // - POST /forge/refresh         hourly + install/upgrade: brings a fresh app token
+// - POST /forge/admin/pairing-code  "Connect a machine": a 6-character code (Jira admins)
+// - POST /pair                a Bridge swaps a pairing code for its credential (public, throttled)
 // - GET  /healthz
 // - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
 
@@ -20,11 +22,19 @@ import {
   forgeRemoteServerCallContextBuilder,
   forgeRemoteUserBuilder,
 } from "@forge-ahead/remote/express";
-import { randomBytes } from "node:crypto";
 import express, { type Express } from "express";
 import { createMachineExecutor, credentials } from "./executor.ts";
 import { JiraClient } from "./jira.ts";
 import { findUnit, type JobManager } from "./jobs.ts";
+import {
+  AttemptLimiter,
+  CODE_LENGTH,
+  CODE_TTL_MS,
+  newBridgeCredential,
+  newPairingCode,
+  normalizeCode,
+  showCode,
+} from "./pairing.ts";
 import { PRODUCT_NAME } from "./record.ts";
 import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
@@ -91,6 +101,8 @@ export type ServerOptions = {
   /** Newest app token per site; every authenticated Forge call refreshes it. */
   appTokens?: AppTokens;
   log?: { info(object: unknown, message: string): void; warn(object: unknown, message: string): void };
+  /** Throttles pairing-code guesses (tests pass their own clock). */
+  pairingLimiter?: AttemptLimiter;
 };
 
 export function createServer(options: ServerOptions): Express {
@@ -122,8 +134,39 @@ export function createServer(options: ServerOptions): Express {
   };
 
   const app = express();
+  // Caddy on the same host forwards the caller's address; trust only it.
+  app.set("trust proxy", "loopback");
   app.get("/healthz", (_request, response) => {
     response.status(204).end();
+  });
+
+  // A Bridge swaps a pairing code for its own credential. Public (the Bridge has
+  // no Forge token), so wrong guesses are throttled per caller and overall.
+  const pairingAttempts = options.pairingLimiter ?? new AttemptLimiter();
+  app.post("/pair", express.json({ limit: "4kb" }), (request, response) => {
+    const caller = request.ip ?? "unknown";
+    if (!pairingAttempts.allowed(caller)) {
+      response.status(429).json({ error: "Too many attempts. Wait a minute, then try again." });
+      return;
+    }
+    const body = (request.body ?? {}) as { code?: unknown; name?: unknown };
+    const code = typeof body.code === "string" ? normalizeCode(body.code) : "";
+    const result = code.length === CODE_LENGTH ? store.redeemPairingCode(code) : "unknown";
+    if (typeof result === "string") {
+      pairingAttempts.fail(caller);
+      const why = {
+        unknown: "That isn't a valid pairing code. Check it in Jira (Legion → Connect a machine).",
+        used: "That pairing code was already used. Get a new one in Jira (Legion → Connect a machine).",
+        expired: "That pairing code has expired (codes last 10 minutes). Get a new one in Jira (Legion → Connect a machine).",
+      }[result];
+      response.status(400).json({ error: why });
+      return;
+    }
+    const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : result.label;
+    const credential = newBridgeCredential();
+    store.addBridge(credential, result.tenantId, name);
+    options.log?.info({ tenantId: result.tenantId, name }, "[pairing] bridge paired");
+    response.json({ credential, name });
   });
 
   for (const [classKey, className] of Object.entries(MACHINE_CLASSES)) {
@@ -329,13 +372,22 @@ export function createServer(options: ServerOptions): Express {
     return creds.tenantId;
   };
 
-  app.post("/forge/admin/pair-bridge", auth, express.json(), async (request, response) => {
+  // "Connect a machine": a short code the Bridge swaps for its credential (see /pair).
+  app.post("/forge/admin/pairing-code", auth, express.json(), async (request, response) => {
     const tenantId = await requireAdmin(request, response);
     if (!tenantId) return;
-    const label = String((request.body ?? {}).label ?? "Bridge").slice(0, 80);
-    const token = `lb_${randomBytes(24).toString("base64url")}`;
-    store.addBridge(token, tenantId, label);
-    response.json({ token, label });
+    const label = String((request.body ?? {}).label ?? "").trim().slice(0, 80) || "Bridge";
+    const expiresAt = new Date(Date.now() + CODE_TTL_MS);
+    let code = newPairingCode();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        store.addPairingCode({ code, tenantId, label, createdBy: forgeCredentials(request).principal ?? null, expiresAt });
+        break;
+      } catch {
+        code = newPairingCode(); // a clash with a live code: draw again
+      }
+    }
+    response.json({ code: showCode(code), expiresAt: expiresAt.toISOString(), minutes: CODE_TTL_MS / 60_000 });
   });
 
   app.post("/forge/admin/overview", auth, express.json(), async (request, response) => {

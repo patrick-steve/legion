@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import type { JobEvent } from "../../protocol/protocol.ts";
 import type { Adapter, RunRequest } from "../../bridge/src/adapter.ts";
 import { type AdapterFactory, Bridge } from "../../bridge/src/bridge.ts";
+import { pairWithCode } from "../../bridge/src/pair.ts";
 import { createLegion } from "../src/legion.ts";
+import { Store } from "../src/store.ts";
 
 const TENANT = "tenant-1";
 const API = "https://api.example.test/ex/jira/tenant-1";
@@ -443,16 +445,72 @@ test("a bridge with an unknown pairing token is rejected", async (t) => {
   assert.equal(fixture.legion.store.unit(TENANT, "x"), undefined);
 });
 
-test("admins can pair a bridge and see machines from the admin endpoints", async (t) => {
-  const fixture = await setup(t);
-  const pair = await fetch(`${fixture.baseUrl}/forge/admin/pair-bridge`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label: "Lab PC" }),
+const pairingCode = async (fixture: Fixture, label = "Lab PC") =>
+  (await (
+    await fetch(`${fixture.baseUrl}/forge/admin/pairing-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ label }),
+    })
+  ).json()) as { code: string; expiresAt: string; minutes: number };
+
+test("a Bridge connects using only a 6-character pairing code from Jira", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const { code, minutes } = await pairingCode(fixture);
+  assert.match(code, /^[2-9A-HJKMNP-Z]{3}-[2-9A-HJKMNP-Z]{3}$/, "no look-alike characters");
+  assert.equal(minutes, 10);
+
+  // People type codes loosely: lower case, no dash.
+  const paired = await pairWithCode(fixture.baseUrl, code.toLowerCase().replace("-", ""));
+  assert.equal(paired.name, "Lab PC");
+  assert.match(paired.credential, /^lb_/);
+  assert.equal(fixture.legion.store.bridgeTenant(paired.credential), TENANT);
+
+  const bridge = new Bridge({
+    cloudUrl: fixture.baseUrl,
+    token: paired.credential,
+    units: [{ unitId: "lab-01", classKey: "test-rig", label: "Lab rig", adapter: "sim", options: { stepMs: 5 } }],
   });
-  const { token } = (await pair.json()) as { token: string };
-  assert.match(token, /^lb_/);
-  assert.equal(fixture.legion.store.bridgeTenant(token), TENANT);
+  const state = await new Promise<string>((resolve) => {
+    (bridge as unknown as { onState: (value: string) => void }).onState = resolve;
+    bridge.start();
+  });
+  t.after(() => bridge.stop());
+  assert.equal(state, "connected");
+  assert.equal(fixture.legion.store.unit(TENANT, "lab-01")?.label, "Lab rig");
+});
+
+test("a pairing code works once, expires after 10 minutes, and guessing is throttled", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const { code } = await pairingCode(fixture);
+  await pairWithCode(fixture.baseUrl, code, "Bench PC");
+  await assert.rejects(pairWithCode(fixture.baseUrl, code), /already used/);
+
+  fixture.legion.store.addPairingCode({ code: "OLD234", tenantId: TENANT, label: "x", createdBy: null, expiresAt: new Date(Date.now() - 1000) });
+  await assert.rejects(pairWithCode(fixture.baseUrl, "OLD-234"), /expired \(codes last 10 minutes\)/);
+  await assert.rejects(pairWithCode(fixture.baseUrl, "ZZZ-ZZZ"), /isn't a valid pairing code/);
+
+  // 10 wrong tries a minute per caller; then even a right code waits.
+  for (let attempt = 0; attempt < 8; attempt++) await assert.rejects(pairWithCode(fixture.baseUrl, "ZZZ-ZZZ"));
+  const fresh = await pairingCode(fixture);
+  await assert.rejects(pairWithCode(fixture.baseUrl, fresh.code), /Too many attempts/);
+});
+
+test("the stored Bridge credential is a hash, never the credential itself", () => {
+  const store = new Store();
+  store.addBridge("lb_secret", TENANT, "PC");
+  const rows = (store as unknown as { db: { prepare(sql: string): { all(): Array<{ token: string }> } } }).db
+    .prepare("SELECT token FROM bridges")
+    .all();
+  assert.equal(rows.length, 1);
+  assert.match(rows[0]!.token, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(store.bridgeTenant("lb_secret"), TENANT);
+  assert.equal(store.bridgeTenant(rows[0]!.token), undefined, "the stored hash is not itself a credential");
+  store.close();
+});
+
+test("admins see machines from the admin endpoints", async (t) => {
+  const fixture = await setup(t);
   const overview = (await (
     await fetch(`${fixture.baseUrl}/forge/admin/overview`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
   ).json()) as { classes: { key: string; units: { unitId: string; state: string }[] }[] };

@@ -6,6 +6,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { type JobSpec, parseJobSpec } from "../../protocol/connector.ts";
+import { hashCredential } from "./pairing.ts";
 import type { UnitInfo, UnitState } from "../../protocol/protocol.ts";
 
 export type StoredUnit = UnitInfo & {
@@ -51,10 +52,18 @@ CREATE TABLE IF NOT EXISTS tenants (
   repair_project_key TEXT
 );
 CREATE TABLE IF NOT EXISTS bridges (
-  token TEXT PRIMARY KEY,
+  token TEXT PRIMARY KEY, -- "sha256:<hex>" of the Bridge's credential, never the credential
   tenant_id TEXT NOT NULL,
   label TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_by TEXT,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
 );
 CREATE TABLE IF NOT EXISTS units (
   tenant_id TEXT NOT NULL,
@@ -129,6 +138,10 @@ export class Store {
     );
     for (const name of ["connector", "jobs"])
       if (!unitColumns.has(name)) this.db.exec(`ALTER TABLE units ADD COLUMN ${name} TEXT`);
+    // Bridge credentials stored before 14 Dec 2026 were kept as-is: replace each with its hash.
+    const plain = this.db.prepare("SELECT token FROM bridges WHERE token NOT LIKE 'sha256:%'").all() as Row[];
+    const rehash = this.db.prepare("UPDATE bridges SET token = ? WHERE token = ?");
+    for (const row of plain) rehash.run(hashCredential(String(row.token)), String(row.token));
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_issue ON runs (tenant_id, issue_key, started_at)");
   }
 
@@ -169,20 +182,41 @@ export class Store {
   }
 
   // --- bridges -------------------------------------------------------------
-  addBridge(token: string, tenantId: string, label: string, now = new Date()): void {
+  /** Stores a Bridge credential (only its hash). */
+  addBridge(credential: string, tenantId: string, label: string, now = new Date()): void {
     this.upsertTenant(tenantId);
     this.db
       .prepare(
         "INSERT INTO bridges (token, tenant_id, label, created_at) VALUES (?, ?, ?, ?)",
       )
-      .run(token, tenantId, label, now.toISOString());
+      .run(hashCredential(credential), tenantId, label, now.toISOString());
   }
 
-  bridgeTenant(token: string): string | undefined {
+  bridgeTenant(credential: string): string | undefined {
     const row = this.db
       .prepare("SELECT tenant_id FROM bridges WHERE token = ?")
-      .get(token) as Row | undefined;
+      .get(hashCredential(credential)) as Row | undefined;
     return row ? String(row.tenant_id) : undefined;
+  }
+
+  addPairingCode(entry: { code: string; tenantId: string; label: string; createdBy: string | null; expiresAt: Date }): void {
+    this.upsertTenant(entry.tenantId);
+    this.db
+      .prepare("INSERT INTO pairing_codes (code, tenant_id, label, created_by, expires_at) VALUES (?, ?, ?, ?, ?)")
+      .run(entry.code, entry.tenantId, entry.label, entry.createdBy, entry.expiresAt.toISOString());
+  }
+
+  /** Uses up a pairing code. Each code works once, before it expires. */
+  redeemPairingCode(code: string, now = new Date()): { tenantId: string; label: string } | "unknown" | "used" | "expired" {
+    const row = this.db.prepare("SELECT * FROM pairing_codes WHERE code = ?").get(code) as Row | undefined;
+    if (!row) return "unknown";
+    if (row.used_at) return "used";
+    if (String(row.expires_at) <= now.toISOString()) return "expired";
+    const claimed = this.db
+      .prepare("UPDATE pairing_codes SET used_at = ? WHERE code = ? AND used_at IS NULL")
+      .run(now.toISOString(), code);
+    if (!claimed.changes) return "used";
+    return { tenantId: String(row.tenant_id), label: String(row.label) };
   }
 
   // --- units ---------------------------------------------------------------
