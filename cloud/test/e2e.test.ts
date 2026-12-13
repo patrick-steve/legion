@@ -39,6 +39,10 @@ function fakeJira() {
         "SIM-5": "Mesh study on CFD server 2",
         "SIM-6": "Mesh study on Simulation Server 2",
         "SIM-7": "failed",
+        "PLAT-30": "help",
+        "PLAT-31": "help",
+        "PLAT-32": "help",
+        "AUTO-5": "help",
       };
       return json({
         key,
@@ -49,6 +53,11 @@ function fakeJira() {
           assignee: { accountId: "agent-test-rig" },
         },
       });
+    }
+    if (method === "GET" && path.startsWith("/rest/api/3/user?")) {
+      const names: Record<string, string> = { "user-1": "Pat", "user-2": "Priya" };
+      const id = url.searchParams.get("accountId") ?? "";
+      return names[id] ? json({ accountId: id, displayName: names[id] }) : json({ error: "no user" }, 404);
     }
     if (method === "POST" && path.endsWith("/comment")) return json({ id: String(calls.length) }, 201);
     if (method === "PUT" && path.endsWith("/assignee")) return new Response(null, { status: 204 });
@@ -742,4 +751,91 @@ test("a connector that makes no sense is refused when the Bridge starts, not whe
     /job 1 is not valid/,
   );
   assert.throws(bad({ id: "c", kind: "teleport", jobs: [{ id: "tap", label: "Tap", values: {} }] }), /no adapter for connector kind "teleport"/);
+});
+
+// --- Help requests: the machine gives a person a task ---------------------------
+
+const TOOL = fileURLToPath(new URL("../../bridge/test/fixtures/tool.mjs", import.meta.url));
+const helpUnit = { unitId: "rig-01", classKey: "test-rig", label: "Test rig 1", adapter: "shell", options: { command: [process.execPath, TOOL] } };
+
+const helpDone = async (fixture: Fixture, body: Record<string, unknown>) =>
+  (await (
+    await fetch(`${fixture.baseUrl}/forge/help-done`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  ).json()) as { result: string };
+
+const created = (fixture: Fixture) =>
+  fixture.jira.calls.filter((call) => call.method === "POST" && call.path === "/rest/api/3/issue").map((call) => (call.body as { fields: any }).fields);
+
+test("a machine that needs a person puts a task on their board, waits, and carries on when it is Done", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const running = send(fixture, { issueKey: "PLAT-30" });
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-30", "1970")[0]?.outcome === "needs-help");
+
+  const [task] = created(fixture);
+  assert.equal(task.summary, "Test rig 1 needs help: Plug the v2.3 lamp into the test slot");
+  assert.deepEqual(task.labels, ["legion-help", "legion-unit-rig-01"]);
+  assert.deepEqual(task.issuetype, { id: "2" });
+  assert.match(JSON.stringify(task.description), /move this task to Done/);
+  const assign = fixture.jira.calls.find((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-100/assignee");
+  assert.deepEqual(assign?.body, { accountId: "user-1" }, "the person who assigned the job does the step");
+  const link = fixture.jira.calls.find((call) => call.path === "/rest/api/3/issueLink");
+  assert.deepEqual(link?.body, { type: { name: "Blocks" }, outwardIssue: { key: "PLAT-30" }, inwardIssue: { key: "PLAT-100" } });
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "busy", "the machine stays with its job while it waits");
+
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-999", actorAccountId: "user-1" }), { result: "not-waiting" });
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-2", resolution: "Done", status: "Done" }), { result: "resumed" });
+
+  const result = await running;
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => text.includes("**Needs help:** Plug the v2.3 lamp") && text.includes("Asked Pat in **PLAT-100**")), result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => text.includes("PLAT-100 is Done (Priya). Carrying on.")));
+  assert.ok(result.texts.some((text) => text.includes('carried on after "done"')), "the tool got its go-ahead on stdin");
+  await fixture.legion.jobs.settled();
+  const record = comments(fixture, "PLAT-30")[0] ?? "";
+  assert.match(record, /Needs help: Plug the v2.3 lamp into the test slot/);
+  assert.match(record, /Help request PLAT-100 assigned to Pat/);
+  assert.match(record, /PLAT-100 is Done \(Priya\)/);
+  assert.equal(comments(fixture, "PLAT-100").length, 0, "a finished help request needs no note");
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100" }), { result: "not-waiting" }, "closing it twice does nothing");
+});
+
+test("a help request closed as Won't Do stops the job cleanly; the machine stays in service", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const running = send(fixture, { issueKey: "PLAT-31" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-31", "1970")[0]?.outcome === "needs-help");
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1", resolution: "Won't Do", status: "Done" }), { result: "stopped" });
+  const result = await running;
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.ok(result.texts.some((text) => text.includes(`was closed as Won't Do, so the job stopped. Nothing more ran.`)), result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+  assert.equal(created(fixture).length, 1, "no repair ticket: nothing is wrong with the machine");
+});
+
+test("canceling a job that waits on a person tells them the task is no longer needed", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const running = send(fixture, { issueKey: "PLAT-32" });
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  const run = fixture.legion.store.runsForIssueSince(TENANT, "PLAT-32", "1970")[0]!;
+  fixture.legion.jobs.cancel(run.id);
+  const result = await running;
+  assert.equal(result.states.at(-1), "CANCELED");
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "PLAT-100")[0] ?? "", /No longer needed: PLAT-32 was canceled/);
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+});
+
+test("on runs an automation rule started, the help request also shows as a comment on the work item", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  await assigned(fixture, { issueKey: "AUTO-5", ...AUTOMATION });
+  await fixture.legion.watcher.settled();
+  await waitFor(() => comments(fixture, "AUTO-5").some((body) => body.includes("needs help")));
+  const note = comments(fixture, "AUTO-5").find((body) => body.includes("needs help")) ?? "";
+  assert.match(note, /🙋 Test Rig needs help: Plug the v2.3 lamp into the test slot/);
+  assert.match(note, /Asked a person in PLAT-100/, "a rule can't plug anything in, and no operator is listed");
+  assert.equal(fixture.jira.calls.some((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-100/assignee"), false);
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1" }), { result: "resumed" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "AUTO-5", "1970")[0]?.outcome === "completed");
 });

@@ -11,7 +11,7 @@
 import { checkValues, refusalText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
 import type { JiraClient } from "./jira.ts";
-import { repairDescription, runRecord } from "./record.ts";
+import { helpDescription, repairDescription, runRecord } from "./record.ts";
 import type { Run, Store, StoredUnit } from "./store.ts";
 
 export interface BridgeLink {
@@ -22,7 +22,9 @@ export interface BridgeLink {
 export type JobUpdate =
   | { kind: "queued"; position: number; busy: number; unit?: string }
   | { kind: "assigned"; unit: StoredUnit }
-  | Exclude<JobEvent, { kind: "fault" }>
+  | Exclude<JobEvent, { kind: "fault" | "needs_help" }>
+  /** The machine asked a person for one step; helpIssueKey is the Jira task (null if Jira isn't reachable). */
+  | { kind: "needs_help"; step: string; helpIssueKey: string | null; assigneeName: string | null }
   | { kind: "fault"; reason: string; repairIssueKey: string | null }
   | { kind: "unavailable"; message: string }
   | { kind: "canceled" };
@@ -65,7 +67,12 @@ type Job = {
   waiting: boolean;
   question?: string;
   answerByComment: boolean;
+  /** The open help request, while the machine waits for a person. */
+  help?: { step: string; issueKey: string | null };
 };
+
+/** A help request closed this way means "not done": the job stops instead of carrying on. */
+const NOT_DONE = /won'?t|wont|declin|cancel|reject|duplicate|cannot|can'?t|abandon/i;
 
 type Logger = { warn(object: unknown, message: string): void };
 
@@ -217,6 +224,11 @@ export class JobManager {
     this.background(input.jira.assign(input.request.issueKey, person), "hand back");
   }
 
+  /** The live run waiting on this help request, if any. */
+  private jobForHelp(tenantId: string, helpIssueKey: string): Job | undefined {
+    return [...this.jobs.values()].find((job) => job.tenantId === tenantId && job.help?.issueKey === helpIssueKey);
+  }
+
   /** The live (running, queued or waiting) run for a work item, if any. */
   activeRunForIssue(tenantId: string, issueKey: string): { runId: string; waiting: boolean; question?: string } | undefined {
     for (const job of this.jobs.values())
@@ -356,6 +368,9 @@ export class JobManager {
         this.event(job.runId, "ask", `Asked: ${event.question}`);
         job.sink(event);
         return;
+      case "needs_help":
+        this.background(this.askForHelp(job, event.step), "help request");
+        return;
       case "artifact":
         this.event(job.runId, "artifact", `Result: ${event.name}`);
         // Every result file lands on the work item, text or binary.
@@ -380,9 +395,103 @@ export class JobManager {
     }
   }
 
+  // --- help requests ---------------------------------------------------------
+  /**
+   * Who does the step: the person who assigned the job when they may run this
+   * machine type, else its first listed operator. A rule or an app can't plug
+   * anything in, so then it's an operator, or nobody (the task is unassigned).
+   */
+  private helperFor(job: Job): string | null {
+    const run = this.store.run(job.runId);
+    const person = run && !run.requesterKind ? run.requestedBy : null;
+    const operators = this.store.operators(job.tenantId, job.classKey);
+    if (!operators.length) return person;
+    return person && operators.includes(person) ? person : (operators[0] ?? null);
+  }
+
+  private async askForHelp(job: Job, step: string): Promise<void> {
+    job.help = { step, issueKey: null };
+    this.store.updateRun(job.runId, { outcome: "needs-help" });
+    this.event(job.runId, "help", `Needs help: ${step}`);
+    const unit = job.unitId ? this.store.unit(job.tenantId, job.unitId) : undefined;
+    if (!job.jira || !unit) {
+      job.sink({ kind: "needs_help", step, helpIssueKey: null, assigneeName: null });
+      return;
+    }
+    const jira = job.jira;
+    const helper = this.helperFor(job);
+    let key: string;
+    try {
+      key = await jira.createIssue({
+        projectKey: job.request.issueKey.split("-")[0] ?? "",
+        summary: `${unit.label} needs help: ${step}`,
+        description: helpDescription({ unit, className: this.className(unit.classKey), run: this.store.run(job.runId) as Run, step }),
+        labels: ["legion-help", `legion-unit-${unit.unitId}`],
+      });
+    } catch (error) {
+      // Without a task nobody would know, and the machine would wait for ever: stop cleanly.
+      this.log.warn({ error: String(error) }, "[jobs] could not create the help request");
+      if (!this.jobs.has(job.runId)) return;
+      this.link.send(job.tenantId, unit.unitId, { type: "job-cancel", jobId: job.runId });
+      this.failJob(job, `${unit.label} needed a person ("${step}"), but Legion couldn't create the help request in Jira`, String(error).slice(0, 300));
+      return;
+    }
+    if (!this.jobs.has(job.runId)) {
+      // Canceled while the task was being created.
+      await jira.addComment(key, note(`No longer needed: ${job.request.issueKey} was stopped before anyone started.`)).catch(() => {});
+      return;
+    }
+    job.help.issueKey = key;
+    const assigneeName = helper ? ((await jira.displayName(helper)) ?? null) : null;
+    if (helper)
+      await jira.assign(key, helper).catch((error) => this.log.warn({ error: String(error) }, "[jobs] could not assign the help request"));
+    await jira.linkBlocks(key, job.request.issueKey).catch((error) => this.log.warn({ error: String(error) }, "[jobs] could not link the help request"));
+    this.event(job.runId, "help", `Help request ${key} ${assigneeName ? `assigned to ${assigneeName}` : "created (nobody to assign it to)"}`);
+    job.sink({ kind: "needs_help", step, helpIssueKey: key, assigneeName });
+  }
+
+  /**
+   * A help request was closed in Jira. Done: the job carries on. Closed as
+   * Won't Do (or similar): the job stops, nothing more runs, the machine stays in service.
+   */
+  async helpClosed(
+    tenantId: string,
+    helpIssueKey: string,
+    closed: { byAccountId?: string | null; resolution?: string | null; status?: string | null },
+  ): Promise<"resumed" | "stopped" | "not-waiting"> {
+    const job = this.jobForHelp(tenantId, helpIssueKey);
+    if (!job || !job.help || !job.unitId) return "not-waiting";
+    const step = job.help.step;
+    const how = closed.resolution ?? closed.status ?? "Done";
+    const by = closed.byAccountId && job.jira ? ((await job.jira.displayName(closed.byAccountId)) ?? null) : null;
+    if (!this.jobs.has(job.runId) || job.help?.issueKey !== helpIssueKey) return "not-waiting";
+    job.help = undefined;
+    if (NOT_DONE.test(how)) {
+      this.event(job.runId, "helped", `Help request ${helpIssueKey} closed as ${how}${by ? ` by ${by}` : ""}`);
+      this.link.send(job.tenantId, job.unitId, { type: "job-cancel", jobId: job.runId });
+      this.failJob(job, `The help request ${helpIssueKey} ("${step}") was closed as ${how}, so the job stopped. Nothing more ran.`);
+      return "stopped";
+    }
+    this.store.updateRun(job.runId, { outcome: "running" });
+    const text = `${helpIssueKey} is Done${by ? ` (${by})` : ""}. Carrying on.`;
+    this.event(job.runId, "helped", text);
+    this.link.send(job.tenantId, job.unitId, { type: "job-help-done", jobId: job.runId });
+    job.sink({ kind: "progress", text });
+    return "resumed";
+  }
+
+  /** The job ended while a person still had its help request: tell them it's no longer needed. */
+  private releaseHelp(job: Job, why: string): void {
+    const key = job.help?.issueKey;
+    job.help = undefined;
+    if (!key || !job.jira) return;
+    this.background(job.jira.addComment(key, note(`No longer needed: ${why}`)), "help request note");
+  }
+
   /** The job could not be done, but the machine is fine: it stays in service. */
   private failJob(job: Job, reason: string, detail?: string): void {
     this.jobs.delete(job.runId);
+    this.releaseHelp(job, `${job.request.issueKey} ended (${reason}).`);
     this.event(job.runId, "failed", `Failed: ${reason}`);
     if (detail) this.event(job.runId, "detail", detail);
     if (job.unitId) this.store.setUnitState(job.tenantId, job.unitId, "ready");
@@ -393,6 +502,7 @@ export class JobManager {
 
   private completeJob(job: Job, summary: string): void {
     this.jobs.delete(job.runId);
+    this.releaseHelp(job, `${job.request.issueKey} finished without it.`);
     this.event(job.runId, "done", summary);
     if (job.unitId) this.store.setUnitState(job.tenantId, job.unitId, "ready");
     this.finishRun(job.runId, "completed", summary, job.jira);
@@ -402,6 +512,7 @@ export class JobManager {
 
   private faultJob(job: Job, reason: string, detail?: string): void {
     this.jobs.delete(job.runId);
+    this.releaseHelp(job, `the machine reported a fault (${reason}) and is out of service.`);
     this.event(job.runId, "fault", `Fault: ${reason}`);
     const unitId = job.unitId;
     if (unitId) this.store.setUnitState(job.tenantId, unitId, "out-of-service", reason);
@@ -504,6 +615,7 @@ export class JobManager {
       this.link.send(job.tenantId, job.unitId, { type: "job-cancel", jobId: runId });
       this.store.setUnitState(job.tenantId, job.unitId, "ready");
     }
+    this.releaseHelp(job, `${job.request.issueKey} was canceled.`);
     this.event(runId, "canceled", "Canceled from Jira");
     this.finishRun(runId, "canceled", "Canceled from Jira", job.jira);
     job.sink({ kind: "canceled" });
@@ -515,6 +627,7 @@ export class JobManager {
       if (job.tenantId !== tenantId || !job.unitId || !unitIds.includes(job.unitId)) continue;
       this.jobs.delete(job.runId);
       const message = `Lost the connection to ${job.unitId} mid-run. The machine itself was not marked faulty.`;
+      this.releaseHelp(job, `${job.request.issueKey} stopped: ${message}`);
       this.event(job.runId, "fault", message);
       this.store.setUnitState(tenantId, job.unitId, "ready");
       this.finishRun(job.runId, "failed", message, job.jira);
@@ -571,6 +684,12 @@ export class JobManager {
     this.selfChecks.get(`${tenantId}|${unitId}`)?.({ passed, detail });
   }
 }
+
+const note = (value: string) => ({
+  type: "doc" as const,
+  version: 1 as const,
+  content: [{ type: "paragraph", content: [{ type: "text", text: value }] }],
+});
 
 const boundary = (text: string) =>
   new RegExp(`(^|[^a-z0-9])${text.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`);

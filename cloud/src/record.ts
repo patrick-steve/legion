@@ -54,6 +54,7 @@ const OUTCOME: Record<string, string> = {
   canceled: "⏹ Canceled",
   running: "⏳ Running",
   "waiting-for-input": "❓ Waiting for input",
+  "needs-help": "🙋 Needs help",
 };
 
 export function runRecord(input: {
@@ -83,7 +84,9 @@ export function runRecord(input: {
   if (run.repairIssueKey)
     lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
   const steps = events
-    .filter((event) => ["progress", "ask", "answer", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind))
+    .filter((event) =>
+      ["progress", "ask", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
+    )
     .slice(-15)
     .map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);
   return doc(
@@ -124,6 +127,22 @@ export function repairDescription(input: {
       bold("Back in service: "),
       text(`when this ticket is resolved, ${PRODUCT_NAME} runs the machine's self-check first and only returns it to the pool if it passes.`),
     ),
+  );
+}
+
+/** The body of a help request: the one step, why it blocks, and what happens on Done. */
+export function helpDescription(input: { unit: StoredUnit; className: string; run: Run; step: string }): Adf {
+  const { unit, className, run, step } = input;
+  return doc(
+    paragraph(bold(`${unit.label} (${unit.unitId})`), text(` needs a person for one step of ${run.issueKey}:`)),
+    paragraph(bold(step)),
+    bullets([
+      [bold("Waiting: "), text(`${run.issueKey} is paused on this step. This task blocks it.`)],
+      [bold("When it's done: "), text(`move this task to Done. ${unit.label} carries on by itself, and checks the step where it can.`)],
+      [bold("Can't do it? "), text(`close it as Won't Do (or similar) and the job stops cleanly. Nothing more runs.`)],
+      [bold("Machine type: "), text(className)],
+    ]),
+    paragraph(text(`Asked by ${PRODUCT_NAME} for run ${run.id}`)),
   );
 }
 

@@ -10,7 +10,7 @@
 //   "jobs": [
 //     { "id": "cavity", "label": "Lid-driven cavity simulation",
 //       "values": { "mesh": { "type": "integer", "label": "Mesh cells per side", "min": 5, "max": 200, "default": 20 } },
-//       "run": { "command": ["node", "${CONNECTOR_DIR}/run-case.ts"] } }
+//       "run": { "command": ["${NODE}", "${CONNECTOR_DIR}/run-case.ts"] } }
 //   ],
 //   "selfCheck": { "command": ["node", "${CONNECTOR_DIR}/run-case.ts", "--self-check"] }
 // }
@@ -107,6 +107,9 @@ export function connectorFor(unit: UnitSetup, baseDir = process.cwd()): Connecto
   return { id: unit.adapter, label: unit.adapter, kind: unit.adapter, jobs: [{ id: "run", label: "Run", values: {} }] };
 }
 
-/** Replaces ${CONNECTOR_DIR} in a command with the connector's folder. */
+/**
+ * Fills in a command: ${CONNECTOR_DIR} is the connector's folder, ${NODE} the
+ * Node.js running the Bridge (so a script connector works under npx, with no PATH setup).
+ */
 export const expandCommand = (command: string[], connector: Connector) =>
-  command.map((part) => part.replaceAll("${CONNECTOR_DIR}", connector.dir ?? "."));
+  command.map((part) => part.replaceAll("${CONNECTOR_DIR}", connector.dir ?? ".").replaceAll("${NODE}", process.execPath));

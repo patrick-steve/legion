@@ -3,6 +3,7 @@
 // - POST /forge/agent-assignment  the Forge app announces "an AI agent is assigning
 //   <issue> on behalf of <approver>" just before it sets the assignee (FIT-verified)
 // - POST /forge/self-check        run a unit's self-check (FIT-verified)
+// - POST /forge/help-done         a machine's help request was closed in Jira (FIT-verified)
 // - POST /forge/assigned          a work item was assigned to a machine (Forge trigger);
 //   Legion starts the run if Jira does not (automation rules, other apps)
 // - POST /forge/comment           a person commented; may answer a machine's question
@@ -335,6 +336,28 @@ export function createServer(options: ServerOptions): Express {
       assignedAt: new Date().toISOString(),
     });
     response.status(202).json({ watching: true });
+  });
+
+  // A help request (label legion-help) moved to a done status: the job carries on, or stops on Won't Do.
+  app.post("/forge/help-done", auth, express.json(), async (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { issueKey, actorAccountId } = body;
+    if (
+      !creds.tenantId ||
+      typeof issueKey !== "string" ||
+      !issueKeyPattern.test(issueKey) ||
+      (actorAccountId !== undefined && actorAccountId !== null && (typeof actorAccountId !== "string" || !accountIdPattern.test(actorAccountId)))
+    ) {
+      response.status(400).json({ error: "tenant and issueKey are required" });
+      return;
+    }
+    const result = await jobs.helpClosed(creds.tenantId, issueKey, {
+      byAccountId: (actorAccountId as string | undefined) ?? null,
+      resolution: optionalText(body.resolution, 60),
+      status: optionalText(body.status, 60),
+    });
+    response.json({ result });
   });
 
   app.post("/forge/comment", auth, express.json({ limit: "256kb" }), (request, response) => {

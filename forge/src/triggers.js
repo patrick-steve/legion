@@ -52,19 +52,34 @@ export async function onAssigned(event, { jira, cloud }) {
 }
 
 /**
- * avi:jira:updated:issue. When a Legion repair ticket is resolved, run the
- * machine's self-check; it goes back into the pool only if the check passes.
+ * avi:jira:updated:issue, for Legion's own tickets:
+ * - a help request (legion-help) moved to Done: the machine's job carries on
+ *   (or stops, if it was closed as Won't Do). Any way of closing counts: board,
+ *   workflow button, automation; only the status category matters.
+ * - a repair ticket (legion-repair) resolved: run the machine's self-check; it
+ *   goes back into the pool only if the check passes.
  */
 export async function onUpdated(event, { jira, cloud }) {
   const issueKey = record(event?.issue).key;
   const items = record(event?.changelog).items ?? [];
   const statusChanged = Array.isArray(items) && items.some((item) => ["status", "resolution"].includes(item?.field ?? item?.fieldId));
   if (!issueKey || !statusChanged) return { skipped: "no status change" };
-  const response = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=labels,status`);
+  const response = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=labels,status,resolution`);
   const fields = record(record(response.body).fields);
   const labels = Array.isArray(fields.labels) ? fields.labels : [];
-  if (!labels.includes("legion-repair")) return { skipped: "not a repair ticket" };
+  const isHelp = labels.includes("legion-help");
+  if (!isHelp && !labels.includes("legion-repair")) return { skipped: "not a Legion ticket" };
   if (record(record(fields.status).statusCategory).key !== "done") return { skipped: "not resolved" };
+  if (isHelp) {
+    const actorAccountId = typeof event?.atlassianId === "string" ? event.atlassianId : null;
+    const result = await cloud("/forge/help-done", {
+      issueKey,
+      actorAccountId,
+      resolution: record(fields.resolution).name ?? null,
+      status: record(fields.status).name ?? null,
+    });
+    return { helpDone: issueKey, result: result?.result };
+  }
   const unitLabel = labels.find((label) => typeof label === "string" && label.startsWith("legion-unit-"));
   if (!unitLabel) return { skipped: "no unit label" };
   const unitId = unitLabel.slice("legion-unit-".length);

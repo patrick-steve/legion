@@ -189,6 +189,15 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
             );
           else say(TaskState.TASK_STATE_WORKING, `Attached **${update.name}** to the work item.`);
           break;
+        case "needs_help":
+          say(
+            TaskState.TASK_STATE_WORKING,
+            `**Needs help:** ${update.step}\n\n` +
+              (update.helpIssueKey
+                ? `${update.assigneeName ? `Asked ${update.assigneeName}` : "Asked a person"} in **${update.helpIssueKey}**, which blocks this work item. The machine carries on by itself when ${update.helpIssueKey} is Done.`
+                : "The machine is waiting for a person to do this step."),
+          );
+          break;
         case "ask":
           say(TaskState.TASK_STATE_INPUT_REQUIRED, `${update.question}\n\n_Reply here to answer the machine._`);
           return;

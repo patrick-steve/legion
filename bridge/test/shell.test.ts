@@ -11,15 +11,19 @@ const adapter = createShellAdapter({ command: [process.execPath, tool], selfChec
 function context(answers: string[] = [], abort = new AbortController()) {
   const events: JobEvent[] = [];
   const asked: string[] = [];
+  const helped: string[] = [];
   const ctx: JobContext = {
     emit: (event) => events.push(event),
     ask: async (question) => {
       asked.push(question);
       return answers.shift() ?? "";
     },
+    needsHelp: async (step) => {
+      helped.push(step);
+    },
     signal: abort.signal,
   };
-  return { ctx, events, asked, abort };
+  return { ctx, events, asked, helped, abort };
 }
 const request = (summary: string, values: Record<string, string | number | boolean> = {}) => ({
   issueKey: "SIM-1",
@@ -58,6 +62,13 @@ test("shell adapter: failed keeps its detail; a crash is a fault with the log ta
   assert.match(crash.kind === "fault" ? crash.reason : "", /exited with code 3/);
   assert.match(crash.kind === "fault" ? (crash.detail ?? "") : "", /Segmentation fault/);
   assert.deepEqual(await adapter.run(request("quiet"), context().ctx), { kind: "done", summary: "Finished." });
+});
+
+test("shell adapter: a help request waits for the person, then the tool carries on", async () => {
+  const { ctx, helped } = context();
+  const outcome = await adapter.run(request("help"), ctx);
+  assert.deepEqual(helped, ["Plug the v2.3 lamp into the test slot"]);
+  assert.deepEqual(outcome, { kind: "done", summary: 'carried on after "done"' });
 });
 
 test("shell adapter: cancel stops the tool", async () => {

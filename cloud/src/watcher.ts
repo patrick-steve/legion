@@ -104,6 +104,18 @@ export class AssignmentWatcher {
     this.log.info({ issueKey, classKey: notice.classKey, requesterKind }, "[watcher] starting a run Jira did not start");
 
     const sink = (update: JobUpdate) => {
+      if (update.kind === "needs_help" && update.helpIssueKey) {
+        void jira
+          .addComment(
+            issueKey,
+            comment(
+              `🙋 ${jobs.className(notice.classKey)} needs help: ${update.step}`,
+              `${update.assigneeName ? `Asked ${update.assigneeName}` : "Asked a person"} in ${update.helpIssueKey}, which blocks this work item. The machine carries on when ${update.helpIssueKey} is Done. (${PRODUCT_NAME})`,
+            ),
+          )
+          .catch((error) => this.log.warn({ error: String(error) }, "[watcher] help comment failed"));
+        return;
+      }
       if (update.kind !== "ask") return;
       void jira
         .addComment(

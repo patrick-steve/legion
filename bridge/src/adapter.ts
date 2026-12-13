@@ -12,9 +12,15 @@ export type RunRequest = JobRequest & { job: string; values: JobValues };
 
 export type JobContext = {
   /** Report progress, a result file, etc. */
-  emit(event: Exclude<JobEvent, { kind: "ask" | "done" | "failed" | "fault" }>): void;
+  emit(event: Exclude<JobEvent, { kind: "ask" | "needs_help" | "done" | "failed" | "fault" }>): void;
   /** Ask the requester a question in Jira; resolves with their reply. */
   ask(question: string): Promise<string>;
+  /**
+   * Ask a person to do one physical step ("Unplug laptop-01 from power").
+   * Legion puts it on their Jira board; resolves when they mark it Done.
+   * Check afterwards that it really was done, where the machine can tell.
+   */
+  needsHelp(step: string): Promise<void>;
   /** Aborted when the job is canceled from Jira. */
   signal: AbortSignal;
 };

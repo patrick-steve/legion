@@ -11,6 +11,9 @@
 // The command talks back with lines on stdout that start with "@legion":
 //   @legion progress <text>        shown live in Jira
 //   @legion ask <question>         asks the requester; the reply arrives as one line on stdin
+//   @legion help <step>            asks a person to do one physical step (a Jira task on
+//                                  their board); "done" arrives as one line on stdin when
+//                                  they mark it Done. Check it really was done if you can.
 //   @legion attach <file> [type]   attaches a result file (path relative to the work folder)
 //   @legion detail <text>          adds a line of detail to the final failed/fault report
 //   @legion done <summary>         finished
@@ -168,6 +171,14 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
             context.ask(text).then(
               (answer) => {
                 if (child.exitCode === null) child.stdin.write(`${answer.replace(/\s*\n\s*/g, " ").trim()}\n`);
+              },
+              () => {}, // canceled: the abort handler stops the tool
+            );
+            return;
+          case "help":
+            context.needsHelp(text || "Check the machine.").then(
+              () => {
+                if (child.exitCode === null) child.stdin.write("done\n");
               },
               () => {}, // canceled: the abort handler stops the tool
             );

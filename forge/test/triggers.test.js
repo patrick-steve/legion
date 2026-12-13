@@ -64,7 +64,7 @@ test("the new assignee is read from the changelog, or the issue as a fallback", 
 
 test("resolving a repair ticket runs that machine's self-check", async () => {
   const issue = (category, labels = ["legion-repair", "legion-unit-cfd-01"]) => ({
-    "/rest/api/3/issue/PLAT-9?fields=labels,status": { status: 200, body: { fields: { labels, status: { statusCategory: { key: category } } } } },
+    "/rest/api/3/issue/PLAT-9?fields=labels,status,resolution": { status: 200, body: { fields: { labels, status: { statusCategory: { key: category } } } } },
   });
   const event = { issue: { key: "PLAT-9" }, changelog: { items: [{ field: "status" }] } };
   const done = fakes(issue("done"));
@@ -74,8 +74,31 @@ test("resolving a repair ticket runs that machine's self-check", async () => {
   const open = fakes(issue("indeterminate"));
   assert.deepEqual(await onUpdated(event, open), { skipped: "not resolved" });
   const plain = fakes(issue("done", ["bug"]));
-  assert.deepEqual(await onUpdated(event, plain), { skipped: "not a repair ticket" });
+  assert.deepEqual(await onUpdated(event, plain), { skipped: "not a Legion ticket" });
   assert.deepEqual(await onUpdated({ issue: { key: "PLAT-9" }, changelog: { items: [{ field: "summary" }] } }, done), { skipped: "no status change" });
+});
+
+test("closing a help request tells Legion who closed it and how, by any route to Done", async () => {
+  const issue = (category, status, resolution) => ({
+    "/rest/api/3/issue/PLAT-12?fields=labels,status,resolution": {
+      status: 200,
+      body: { fields: { labels: ["legion-help", "legion-unit-laptop-01"], status: { name: status, statusCategory: { key: category } }, resolution } },
+    },
+  });
+  const event = { issue: { key: "PLAT-12" }, atlassianId: "pat", changelog: { items: [{ field: "resolution" }] } };
+  const done = fakes(issue("done", "Done", { name: "Done" }));
+  assert.deepEqual(await onUpdated(event, done), { helpDone: "PLAT-12", result: "answered" });
+  assert.deepEqual(done.calls, [
+    { path: "/forge/help-done", body: { issueKey: "PLAT-12", actorAccountId: "pat", resolution: "Done", status: "Done" } },
+  ]);
+  // A team-managed board with no resolution field still counts: the status category decides.
+  const noResolution = fakes(issue("done", "Closed", null));
+  await onUpdated(event, noResolution);
+  assert.equal(noResolution.calls[0]?.body.resolution, null);
+  assert.equal(noResolution.calls[0]?.body.status, "Closed");
+  const open = fakes(issue("indeterminate", "In Progress", null));
+  assert.deepEqual(await onUpdated(event, open), { skipped: "not resolved" });
+  assert.equal(open.calls.length, 0);
 });
 
 test("a person's comment is passed on as a possible answer; app comments are not", async () => {

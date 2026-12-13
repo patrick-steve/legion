@@ -47,7 +47,7 @@ export type BridgeConfig = {
 
 type Logger = { info(message: string): void; warn(message: string): void };
 
-type ActiveJob = { unitId: string; abort: AbortController; answer?: (text: string) => void };
+type ActiveJob = { unitId: string; abort: AbortController; answer?: (text: string) => void; helped?: () => void };
 
 type Unit = { setup: UnitConfig; connector: Connector; adapter: Adapter };
 
@@ -179,6 +179,9 @@ export class Bridge {
       case "job-answer":
         this.jobs.get(message.jobId)?.answer?.(message.text);
         return;
+      case "job-help-done":
+        this.jobs.get(message.jobId)?.helped?.();
+        return;
       case "job-cancel":
         this.jobs.get(message.jobId)?.abort.abort();
         return;
@@ -256,6 +259,17 @@ export class Bridge {
         job.abort.signal.addEventListener("abort", () => reject(new CanceledError()), { once: true });
         this.send({ type: "job-event", jobId, event: { kind: "ask", question } });
       });
+    const needsHelp = (step: string) =>
+      new Promise<void>((resolve, reject) => {
+        if (job.abort.signal.aborted) return reject(new CanceledError());
+        job.helped = () => {
+          job.helped = undefined;
+          resolve();
+        };
+        job.abort.signal.addEventListener("abort", () => reject(new CanceledError()), { once: true });
+        this.log.info(`[bridge] ${unitId} needs help on ${request.issueKey}: ${step}`);
+        this.send({ type: "job-event", jobId, event: { kind: "needs_help", step: step.trim().slice(0, 500) } });
+      });
     try {
       const prepared = await this.prepare(unit, request, ask);
       if ("refused" in prepared) {
@@ -267,7 +281,7 @@ export class Bridge {
       this.log.info(`[bridge] ${unitId} starting ${request.issueKey} (${prepared.job})`);
       const outcome = await unit.adapter.run(
         { ...request, job: prepared.job, values: prepared.values },
-        { signal: job.abort.signal, emit: (event) => this.send({ type: "job-event", jobId, event }), ask },
+        { signal: job.abort.signal, emit: (event) => this.send({ type: "job-event", jobId, event }), ask, needsHelp },
       );
       if (!job.abort.signal.aborted) this.send({ type: "job-event", jobId, event: outcome });
       this.log.info(`[bridge] ${unitId} ${outcome.kind} ${request.issueKey}`);

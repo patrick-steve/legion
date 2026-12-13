@@ -16,6 +16,11 @@
 //
 // Protocol 2 (14 Dec 2026): hello carries each unit's jobs; job-start carries
 // job + values. A protocol-1 Bridge is rejected with a clear "update" message.
+//
+// Help requests (14 Dec 2026): a machine that needs a person to do something
+// (plug in, load a sample, unplug) sends `needs_help {step}`. Legion Cloud turns
+// it into a Jira task assigned to a person, which blocks the job's work item.
+// When that task is Done, Cloud sends `job-help-done` and the job carries on.
 
 import { type JobSpec, type JobValue, parseJobSpec } from "./connector.ts";
 
@@ -46,6 +51,8 @@ export type JobRequest = {
 export type JobEvent =
   | { kind: "progress"; text: string }
   | { kind: "ask"; question: string }
+  // The machine needs a person to do one physical step; it waits until it's Done.
+  | { kind: "needs_help"; step: string }
   | {
       kind: "artifact";
       name: string;
@@ -96,6 +103,8 @@ export type CloudJobStart = {
   request: JobRequest;
 };
 export type CloudJobAnswer = { type: "job-answer"; jobId: string; text: string };
+/** The person marked the machine's help request Done: the job carries on. */
+export type CloudJobHelpDone = { type: "job-help-done"; jobId: string };
 export type CloudJobCancel = { type: "job-cancel"; jobId: string };
 export type CloudRunSelfCheck = { type: "run-self-check"; unitId: string };
 export type CloudMessage =
@@ -103,6 +112,7 @@ export type CloudMessage =
   | CloudReject
   | CloudJobStart
   | CloudJobAnswer
+  | CloudJobHelpDone
   | CloudJobCancel
   | CloudRunSelfCheck;
 
@@ -194,6 +204,8 @@ function isJobEvent(value: unknown): value is JobEvent {
       return isString(value.text);
     case "ask":
       return isString(value.question);
+    case "needs_help":
+      return isString(value.step) && value.step.trim().length > 0 && value.step.length <= 500;
     case "artifact":
       return (
         isString(value.name) &&
@@ -241,6 +253,8 @@ export function parseCloudMessage(raw: string): CloudMessage | undefined {
       return isString(value.jobId) && isString(value.text)
         ? (value as CloudJobAnswer)
         : undefined;
+    case "job-help-done":
+      return isString(value.jobId) ? (value as CloudJobHelpDone) : undefined;
     case "job-cancel":
       return isString(value.jobId) ? (value as CloudJobCancel) : undefined;
     case "run-self-check":

@@ -30,6 +30,11 @@ if (summary === "happy") {
   // Echoes what the Bridge passed: the job, one value from the environment, and the values file.
   const file = readFileSync(process.env.LEGION_VALUES_FILE, "utf8");
   say(`done job=${process.env.LEGION_JOB} deltaT=${process.env.LEGION_VALUE_DELTA_T} file=${JSON.stringify(JSON.parse(file))}`);
+} else if (summary === "help") {
+  // A step only a person can do: wait for "done" on stdin, then carry on.
+  say("help Plug the v2.3 lamp into the test slot");
+  const reply = (await lines.next()).value;
+  say(`done carried on after "${reply}"`);
 } else if (summary === "hang") {
   say("progress started");
   setInterval(() => {}, 1000);

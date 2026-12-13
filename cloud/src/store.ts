@@ -18,6 +18,7 @@ export type StoredUnit = UnitInfo & {
 export type RunOutcome =
   | "running"
   | "waiting-for-input"
+  | "needs-help"
   | "completed"
   | "failed"
   | "rejected"
