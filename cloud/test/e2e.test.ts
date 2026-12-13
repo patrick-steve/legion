@@ -541,7 +541,7 @@ const CAVITY_CONNECTOR = {
       id: "cavity",
       label: "Lid-driven cavity simulation",
       values: {
-        mesh: { type: "integer", label: "Mesh cells per side", min: 5, max: 200, default: 20 },
+        mesh: { type: "integer", label: "Mesh", unit: "cells per side", min: 5, max: 200, default: 20 },
         deltaT: { type: "number", label: "Time step", unit: "s", min: 1e-5, max: 0.1, default: 0.005 },
         reynolds: { type: "number", label: "Reynolds number", min: 1, max: 2000, required: true },
       },
@@ -600,14 +600,14 @@ test("the Bridge refuses values beyond the machine's own limits even when Legion
 
   const tooBig = await tamper("tampered-1", "cavity", { mesh: 1000, reynolds: 100 });
   assert.equal(tooBig.kind, "failed");
-  assert.equal(tooBig.kind === "failed" && tooBig.reason, "Refused: 1,000 mesh cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.equal(tooBig.kind === "failed" && tooBig.reason, "Refused: 1,000 cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
   assert.match(tooBig.kind === "failed" ? (tooBig.detail ?? "") : "", /connector "openfoam-cavity" on the computer next to cfd-01.*only narrow them, never raise them/);
 
   const smuggled = await tamper("tampered-2", "cavity", { reynolds: 100, solver: "rm -rf /" });
   assert.equal(smuggled.kind === "failed" && smuggled.reason, `Refused: cfd-01 doesn't take a "solver" setting. Nothing ran.`);
 
   const wrongType = await tamper("tampered-3", "cavity", { mesh: "80; reboot", reynolds: 100 });
-  assert.equal(wrongType.kind === "failed" && wrongType.reason, "Refused: mesh cells per side must be a whole number. Nothing ran.");
+  assert.equal(wrongType.kind === "failed" && wrongType.reason, "Refused: Mesh must be a whole number. Nothing ran.");
 
   const unknownJob = await tamper("tampered-4", "flash-firmware", {});
   assert.match(unknownJob.kind === "failed" ? unknownJob.reason : "", /doesn't offer a job called "flash-firmware"/);
@@ -637,7 +637,7 @@ test("Legion Cloud refuses an over-limit request on the ticket before it is ever
   });
   assert.equal(result.ok, false);
   assert.equal(!result.ok && result.reason, "out-of-scope");
-  assert.equal(!result.ok && result.message, "Refused: 1,000 mesh cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.equal(!result.ok && result.message, "Refused: 1,000 cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
   assert.equal(fixture.machine.runs.length, 0);
   assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.state, "ready");
 });
@@ -646,11 +646,11 @@ test("a missing required value becomes a question in Jira, and the answer is hel
   const fixture = await cavitySetup(t);
   const first = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-11" });
   assert.equal(first.states.at(-1), "INPUT_REQUIRED", first.texts.join(" | "));
-  assert.ok(first.texts.some((text) => text.includes("What reynolds number should I use? (1–2000)")), first.texts.join(" | "));
+  assert.ok(first.texts.some((text) => text.includes("Reynolds number: what should I use? (1–2,000)")), first.texts.join(" | "));
 
   const tooHigh = await send(fixture, { classKey: "simulation-server", text: "5000", taskId: first.taskId, contextId: first.contextId });
   assert.equal(tooHigh.states.at(-1), "INPUT_REQUIRED", tooHigh.texts.join(" | "));
-  assert.ok(tooHigh.texts.some((text) => text.includes("5,000 reynolds number is over cfd-01's limit (1–2000).")), tooHigh.texts.join(" | "));
+  assert.ok(tooHigh.texts.some((text) => text.includes("Reynolds number 5,000 is over cfd-01's limit (1–2,000).")), tooHigh.texts.join(" | "));
 
   const fine = await send(fixture, { classKey: "simulation-server", text: "Re 400", taskId: first.taskId, contextId: first.contextId });
   assert.equal(fine.states.at(-1), "COMPLETED", fine.texts.join(" | "));

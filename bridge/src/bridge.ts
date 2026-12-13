@@ -233,7 +233,7 @@ export class Bridge {
         problem = value === undefined ? `I couldn't read "${answer.trim()}".` : (checkValue(key, valueSpec, value, who) ?? "");
         if (value !== undefined && !problem) values[key] = value;
       }
-      if (!(key in values)) return { refused: `No usable ${valueSpec.label?.toLowerCase() ?? key} was given.`, detail: problem || undefined };
+      if (!(key in values)) return { refused: `No usable value for ${valueSpec.label ?? key} was given.`, detail: problem || undefined };
     }
     return { job: spec.id, values };
   }

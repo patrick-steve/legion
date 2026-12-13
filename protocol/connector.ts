@@ -81,9 +81,9 @@ const nameOf = (key: string, spec: ValueSpec) => spec.label ?? key;
 export function describeLimit(spec: ValueSpec): string {
   if (spec.enum) return `one of: ${spec.enum.join(", ")}`;
   const unit = spec.unit ? ` ${spec.unit}` : "";
-  if (spec.min !== undefined && spec.max !== undefined) return `${spec.min}–${spec.max}${unit}`;
-  if (spec.min !== undefined) return `at least ${spec.min}${unit}`;
-  if (spec.max !== undefined) return `at most ${spec.max}${unit}`;
+  if (spec.min !== undefined && spec.max !== undefined) return `${formatNumber(spec.min)}–${formatNumber(spec.max)}${unit}`;
+  if (spec.min !== undefined) return `at least ${formatNumber(spec.min)}${unit}`;
+  if (spec.max !== undefined) return `at most ${formatNumber(spec.max)}${unit}`;
   if (spec.type === "integer") return "a whole number";
   if (spec.type === "boolean") return "yes or no";
   return "";
@@ -92,9 +92,25 @@ export function describeLimit(spec: ValueSpec): string {
 /** 1000 -> "1,000"; 0.00001 stays "0.00001". */
 const formatNumber = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
 
-/** "1,000 presses", "0.5 s time step". */
+/** A unit that is a symbol ("s", "m/s", "°C"), not a word that names the thing ("presses"). */
+const isSymbol = (unit: string) => /^[^\s]{1,4}$/.test(unit) && !/^[a-z]{4}$/.test(unit);
+
+/**
+ * How a value is named in a refusal. A word unit names the thing, so the
+ * value leads: "1,000 presses". Otherwise the label leads: "Reynolds number
+ * 5,000", "Time step 0.5 s".
+ */
 const valuePhrase = (key: string, spec: ValueSpec, value: number) =>
-  `${formatNumber(value)}${spec.unit ? ` ${spec.unit}` : ""} ${nameOf(key, spec).toLowerCase()}`;
+  spec.unit && !isSymbol(spec.unit)
+    ? `${formatNumber(value)} ${spec.unit}`
+    : `${nameOf(key, spec)} ${formatNumber(value)}${spec.unit ? ` ${spec.unit}` : ""}`;
+
+/** The range in a refusal: "(1–200)", with a symbol unit "(0.00001–0.1 s)". */
+const rangeOf = (spec: ValueSpec) => {
+  const unit = spec.unit && isSymbol(spec.unit) ? ` ${spec.unit}` : "";
+  if (spec.min !== undefined && spec.max !== undefined) return `${formatNumber(spec.min)}–${formatNumber(spec.max)}${unit}`;
+  return spec.min !== undefined ? `at least ${formatNumber(spec.min)}${unit}` : `at most ${formatNumber(spec.max!)}${unit}`;
+};
 
 type Problem = { text: string; /** true when the value breaks a limit the owner set (not just a typo). */ limit: boolean };
 
@@ -104,8 +120,8 @@ type Problem = { text: string; /** true when the value breaks a limit the owner 
  * reads as a teammate saying no, not as an error.
  */
 function problemFor(key: string, spec: ValueSpec, value: unknown, who: string): Problem | undefined {
-  const name = nameOf(key, spec).toLowerCase();
-  const limit = describeLimit(spec);
+  // Labels keep the connector's own capitals ("Reynolds number").
+  const name = nameOf(key, spec);
   switch (spec.type) {
     case "boolean":
       return typeof value === "boolean" ? undefined : { text: `${name} must be yes or no`, limit: false };
@@ -123,7 +139,7 @@ function problemFor(key: string, spec: ValueSpec, value: unknown, who: string): 
     return { text: `${String(value)} isn't an allowed ${name} (${spec.enum.join(", ")})`, limit: true };
   if (typeof value === "number") {
     const side = spec.max !== undefined && value > spec.max ? "over" : spec.min !== undefined && value < spec.min ? "under" : undefined;
-    if (side) return { text: `${valuePhrase(key, spec, value)} is ${side} ${who}'s limit (${limit})`, limit: true };
+    if (side) return { text: `${valuePhrase(key, spec, value)} is ${side} ${who}'s limit (${rangeOf(spec)})`, limit: true };
   }
   return undefined;
 }
@@ -176,7 +192,7 @@ export function refusalText(check: ValueCheck, who = "this machine"): string {
 /** The question asked when a required value is missing. */
 export function questionFor(key: string, spec: ValueSpec): string {
   const limit = describeLimit(spec);
-  return `What ${nameOf(key, spec).toLowerCase()} should I use?${limit ? ` (${limit})` : ""}${spec.help ? `\n${spec.help}` : ""}`;
+  return `${nameOf(key, spec)}: what should I use?${limit ? ` (${limit})` : ""}${spec.help ? `\n${spec.help}` : ""}`;
 }
 
 /** Reads a person's typed answer as a value of the right type; undefined if it can't. */
