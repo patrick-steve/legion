@@ -1,7 +1,16 @@
 {
-  "name": "@legion/bridge",
-  "version": "0.1.0",
+  "name": "legion-bridge",
+  "version": "0.2.0",
   "private": true,
+  "description": "Make the machines next to this computer Jira assignees (Legion for Atlassian Jira).",
   "type": "module",
-  "scripts": { "start": "node src/index.ts" }
+  "bin": { "legion-bridge": "dist/bridge/src/cli.js" },
+  "files": ["dist", "connectors", "README.md"],
+  "engines": { "node": ">=22.4" },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "license": "MIT"
 }

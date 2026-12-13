@@ -6,3 +6,5 @@ bridge.config.json
 .env
 .memsearch/
 .legion-credential.json
+dist/
+*.tgz

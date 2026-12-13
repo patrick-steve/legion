@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { type JobSpec, parseJobSpec } from "../../protocol/connector.ts";
+import { builtinConnectorPath } from "./state.ts";
 
 export type ConnectorJob = JobSpec & { run?: { command?: string[] } };
 
@@ -31,6 +32,8 @@ export type Connector = {
   kind: string;
   jobs: ConnectorJob[];
   selfCheck?: { command?: string[] };
+  /** The machine type it suggests in Jira, e.g. "simulation-server" (optional). */
+  machineType?: string;
   /** Folder the connector file was loaded from (for ${CONNECTOR_DIR}). */
   dir?: string;
 };
@@ -40,7 +43,7 @@ export type UnitSetup = {
   unitId: string;
   classKey: string;
   label: string;
-  /** A connector file path (relative to the setup file), or the connector itself. */
+  /** A connector file path (relative to the setup file), "builtin:<name>", or the connector itself. */
   connector?: string | Record<string, unknown>;
   /** Old style (before connectors): an adapter name plus its options, one job with no values. */
   adapter?: string;
@@ -80,13 +83,16 @@ export function parseConnector(raw: unknown, where = "connector"): Connector {
     kind: raw.kind as string,
     jobs,
     ...(selfCheck ? { selfCheck: selfCheck as Connector["selfCheck"] } : {}),
+    ...(typeof raw.machineType === "string" ? { machineType: raw.machineType } : {}),
   };
 }
 
 /** Reads a unit's connector: from a file, inline, or wrapped from the old adapter style. */
 export function connectorFor(unit: UnitSetup, baseDir = process.cwd()): Connector {
   if (typeof unit.connector === "string") {
-    const path = resolve(baseDir, unit.connector);
+    const path = unit.connector.startsWith("builtin:")
+      ? builtinConnectorPath(unit.connector.slice("builtin:".length))
+      : resolve(baseDir, unit.connector);
     let raw: unknown;
     try {
       raw = JSON.parse(readFileSync(path, "utf8"));
