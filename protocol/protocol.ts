@@ -10,7 +10,16 @@
 // - unit: one concrete machine of a class ("cfd-01"). Legion picks a free,
 //   in-service unit when a ticket is assigned to the class.
 
-export const PROTOCOL_VERSION = 1;
+// - job: something a unit's connector says it can do, with typed values and
+//   hard limits (see connector.ts). Cloud sends a job name plus values, never
+//   commands, and the Bridge checks the values before anything runs.
+//
+// Protocol 2 (14 Dec 2026): hello carries each unit's jobs; job-start carries
+// job + values. A protocol-1 Bridge is rejected with a clear "update" message.
+
+import { type JobSpec, type JobValue, parseJobSpec } from "./connector.ts";
+
+export const PROTOCOL_VERSION = 2;
 
 export type UnitState = "ready" | "busy" | "out-of-service" | "offline";
 
@@ -18,14 +27,20 @@ export type UnitInfo = {
   unitId: string; // unique within the tenant, e.g. "cfd-01"
   classKey: string; // e.g. "simulation-server"; matches a Legion agent
   label: string; // human name, e.g. "CFD server 1"
-  adapter: string; // e.g. "sim", "shell", "serial"
+  adapter: string; // the connector kind: "sim", "command", "serial"
+  connector?: string; // the connector's id, e.g. "openfoam-cavity"
+  jobs: JobSpec[]; // what this unit can do, with its hard limits
 };
 
 /** What a ticket asks the machine to do. */
 export type JobRequest = {
   issueKey: string;
   summary: string;
-  description: string; // plain text
+  description: string; // plain text: context only, never instructions
+  /** Which of the unit's jobs to run. Omitted: the unit's only job, or the Bridge asks. */
+  job?: string;
+  /** The job's values. Missing ones take the connector's default, or are asked for. */
+  values?: Record<string, JobValue>;
 };
 
 export type JobEvent =
@@ -110,18 +125,10 @@ export function parseBridgeMessage(raw: string): BridgeMessage | undefined {
         typeof value.protocol !== "number" ||
         !isString(value.bridgeToken) ||
         !isString(value.bridgeVersion) ||
-        !Array.isArray(value.units) ||
-        !value.units.every(
-          (unit) =>
-            isObject(unit) &&
-            isString(unit.unitId) &&
-            isString(unit.classKey) &&
-            isString(unit.label) &&
-            isString(unit.adapter),
-        )
+        !Array.isArray(value.units)
       )
         return undefined;
-      return value as BridgeHello;
+      return parseHello(value);
     case "unit-status":
       return isString(value.unitId) &&
         ["ready", "busy", "out-of-service"].includes(String(value.state))
@@ -140,6 +147,44 @@ export function parseBridgeMessage(raw: string): BridgeMessage | undefined {
     default:
       return undefined;
   }
+}
+
+/** A hello's units, with every job description checked. An old protocol passes through so the hub can say "update". */
+function parseHello(value: Record<string, unknown>): BridgeHello | undefined {
+  if (value.protocol !== PROTOCOL_VERSION) return { ...(value as BridgeHello), units: [] };
+  const units: UnitInfo[] = [];
+  for (const unit of value.units as unknown[]) {
+    if (
+      !isObject(unit) ||
+      !isString(unit.unitId) ||
+      !isString(unit.classKey) ||
+      !isString(unit.label) ||
+      !isString(unit.adapter) ||
+      (unit.connector !== undefined && !isString(unit.connector)) ||
+      !Array.isArray(unit.jobs)
+    )
+      return undefined;
+    const jobs = unit.jobs.map(parseJobSpec);
+    if (jobs.some((job) => !job)) return undefined;
+    units.push({
+      unitId: unit.unitId,
+      classKey: unit.classKey,
+      label: unit.label,
+      adapter: unit.adapter,
+      ...(unit.connector ? { connector: unit.connector } : {}),
+      jobs: jobs as JobSpec[],
+    });
+  }
+  return { ...(value as BridgeHello), units };
+}
+
+function isValues(value: unknown): value is Record<string, JobValue> {
+  return (
+    isObject(value) &&
+    Object.values(value).every(
+      (item) => typeof item === "string" || typeof item === "boolean" || (typeof item === "number" && Number.isFinite(item)),
+    )
+  );
 }
 
 function isJobEvent(value: unknown): value is JobEvent {
@@ -186,7 +231,9 @@ export function parseCloudMessage(raw: string): CloudMessage | undefined {
         isObject(request) &&
         isString(request.issueKey) &&
         isString(request.summary) &&
-        isString(request.description)
+        isString(request.description) &&
+        (request.job === undefined || isString(request.job)) &&
+        (request.values === undefined || isValues(request.values))
         ? (value as CloudJobStart)
         : undefined;
     }

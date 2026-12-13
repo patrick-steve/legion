@@ -1,6 +1,6 @@
 // A stand-in command-line tool for the shell adapter tests.
 // Behaviour follows LEGION_SUMMARY.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -26,6 +26,10 @@ if (summary === "happy") {
   process.exit(3);
 } else if (summary === "quiet") {
   // exits 0 without an ending
+} else if (summary === "values") {
+  // Echoes what the Bridge passed: the job, one value from the environment, and the values file.
+  const file = readFileSync(process.env.LEGION_VALUES_FILE, "utf8");
+  say(`done job=${process.env.LEGION_JOB} deltaT=${process.env.LEGION_VALUE_DELTA_T} file=${JSON.stringify(JSON.parse(file))}`);
 } else if (summary === "hang") {
   say("progress started");
   setInterval(() => {}, 1000);

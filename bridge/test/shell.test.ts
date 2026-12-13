@@ -21,7 +21,13 @@ function context(answers: string[] = [], abort = new AbortController()) {
   };
   return { ctx, events, asked, abort };
 }
-const request = (summary: string) => ({ issueKey: "SIM-1", summary, description: "" });
+const request = (summary: string, values: Record<string, string | number | boolean> = {}) => ({
+  issueKey: "SIM-1",
+  summary,
+  description: "",
+  job: "run",
+  values,
+});
 
 test("parseLine reads @legion lines only", () => {
   assert.deepEqual(parseLine("@legion progress 50%"), { verb: "progress", rest: "50%" });
@@ -66,4 +72,23 @@ test("shell adapter: self-check uses the exit code and last line", async () => {
   assert.deepEqual(await adapter.selfCheck(), { passed: true, detail: "all good" });
   const failing = createShellAdapter({ command: ["x"], selfCheck: [process.execPath, "-e", "console.log('disk full'); process.exit(1)"] });
   assert.deepEqual(await failing.selfCheck(), { passed: false, detail: "disk full" });
+});
+
+test("shell adapter: the job and its checked values reach the tool as LEGION_JOB, LEGION_VALUE_* and values.json", async () => {
+  const outcome = await adapter.run(request("values", { deltaT: 0.005, mesh: 80, fast: true }), context().ctx);
+  assert.deepEqual(outcome, { kind: "done", summary: 'job=run deltaT=0.005 file={"deltaT":0.005,"mesh":80,"fast":true}' });
+});
+
+test("shell adapter: each job runs its own command from the connector", async () => {
+  const perJob = createShellAdapter({
+    jobs: {
+      hello: [process.execPath, "-e", "console.log('@legion done said hello')"],
+      bye: [process.execPath, "-e", "console.log('@legion done said bye')"],
+    },
+  });
+  assert.deepEqual(await perJob.run({ ...request("x"), job: "bye" }, context().ctx), { kind: "done", summary: "said bye" });
+  assert.deepEqual(await perJob.run({ ...request("x"), job: "other" }, context().ctx), {
+    kind: "failed",
+    reason: 'This machine has no command for the job "other".',
+  });
 });

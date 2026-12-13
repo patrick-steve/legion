@@ -1,29 +1,77 @@
 // Legion Bridge: dials out to Legion Cloud and runs jobs on local machines.
+//
+// The Bridge is the machine's guard. Every job that arrives is checked against
+// the machine's connector (the jobs it offers and the hard limits on their
+// values) BEFORE an adapter is called. Out-of-limit or unknown values end the
+// job as "failed" with the reason; nothing is started and the machine stays
+// ready. This holds even if Legion Cloud itself sends the job.
 
+import {
+  checkValue,
+  checkValues,
+  type JobSpec,
+  type JobValues,
+  questionFor,
+  readAnswer,
+  refusalText,
+} from "../../protocol/connector.ts";
 import {
   type BridgeMessage,
   type CloudMessage,
+  type JobRequest,
   PROTOCOL_VERSION,
   parseCloudMessage,
 } from "../../protocol/protocol.ts";
 import { type Adapter, CanceledError, type UnitConfig } from "./adapter.ts";
+import { type Connector, connectorFor, expandCommand } from "./connector.ts";
 import { createShellAdapter } from "./shell.ts";
 import { createSimAdapter } from "./sim.ts";
 
-export const BRIDGE_VERSION = "0.1.0";
+export const BRIDGE_VERSION = "0.2.0";
 
 export type AdapterFactory = (options: Record<string, unknown>) => Adapter;
-export const ADAPTERS: Record<string, AdapterFactory> = { sim: createSimAdapter, shell: createShellAdapter };
+/** Adapters by connector kind. "shell" is the old name of "command". */
+export const ADAPTERS: Record<string, AdapterFactory> = {
+  sim: createSimAdapter,
+  command: createShellAdapter,
+  shell: createShellAdapter,
+};
 
-export type BridgeConfig = { cloudUrl: string; token: string; units: UnitConfig[] };
+export type BridgeConfig = {
+  cloudUrl: string;
+  token: string;
+  units: UnitConfig[];
+  /** Folder that relative connector paths are read from (default: the current folder). */
+  baseDir?: string;
+};
 
 type Logger = { info(message: string): void; warn(message: string): void };
 
 type ActiveJob = { unitId: string; abort: AbortController; answer?: (text: string) => void };
 
+type Unit = { setup: UnitConfig; connector: Connector; adapter: Adapter };
+
+/** How many times the Bridge re-asks for a value it couldn't use. */
+const ASK_ATTEMPTS = 3;
+
+/** The adapter options for a unit: what its connector says to run, plus local options. */
+function adapterOptions(setup: UnitConfig, connector: Connector): Record<string, unknown> {
+  const local = setup.options ?? {};
+  if (!setup.connector || !["command", "shell"].includes(connector.kind)) return local;
+  const jobs = Object.fromEntries(
+    connector.jobs.filter((job) => job.run?.command).map((job) => [job.id, expandCommand(job.run!.command!, connector)]),
+  );
+  return {
+    ...local,
+    jobs,
+    ...(connector.selfCheck?.command ? { selfCheck: expandCommand(connector.selfCheck.command, connector) } : {}),
+    ...(local.cwd === undefined && connector.dir ? { cwd: connector.dir } : {}),
+  };
+}
+
 export class Bridge {
   private config: BridgeConfig;
-  private adapters = new Map<string, Adapter>();
+  private units = new Map<string, Unit>();
   private log: Logger;
   private socket: WebSocket | undefined;
   private jobs = new Map<string, ActiveJob>();
@@ -43,10 +91,11 @@ export class Bridge {
     this.log = options.log ?? { info: () => {}, warn: () => {} };
     this.onState = options.onState ?? (() => {});
     const factories = { ...ADAPTERS, ...options.adapters };
-    for (const unit of config.units) {
-      const factory = factories[unit.adapter];
-      if (!factory) throw new Error(`Unknown adapter "${unit.adapter}" for unit ${unit.unitId}`);
-      this.adapters.set(unit.unitId, factory(unit.options ?? {}));
+    for (const setup of config.units) {
+      const connector = connectorFor(setup, config.baseDir);
+      const factory = factories[connector.kind];
+      if (!factory) throw new Error(`${setup.unitId}: no adapter for connector kind "${connector.kind}"`);
+      this.units.set(setup.unitId, { setup, connector, adapter: factory(adapterOptions(setup, connector)) });
     }
   }
 
@@ -76,7 +125,15 @@ export class Bridge {
         protocol: PROTOCOL_VERSION,
         bridgeToken: this.config.token,
         bridgeVersion: BRIDGE_VERSION,
-        units: this.config.units.map(({ unitId, classKey, label, adapter }) => ({ unitId, classKey, label, adapter })),
+        units: [...this.units.values()].map(({ setup, connector }) => ({
+          unitId: setup.unitId,
+          classKey: setup.classKey,
+          label: setup.label,
+          adapter: connector.kind,
+          connector: connector.id,
+          // The limits travel with the hello so Jira can show and narrow them; the commands stay here.
+          jobs: connector.jobs.map(({ run: _run, ...spec }) => spec),
+        })),
       });
     });
     socket.addEventListener("message", (event) => {
@@ -109,7 +166,7 @@ export class Bridge {
     switch (message.type) {
       case "welcome":
         this.retryMs = 1000;
-        this.log.info(`[bridge] connected (${this.config.units.length} machine(s))`);
+        this.log.info(`[bridge] connected (${this.units.size} machine(s))`);
         this.onState("connected", message.tenantId);
         return;
       case "reject":
@@ -131,29 +188,85 @@ export class Bridge {
     }
   }
 
-  private async runJob(jobId: string, unitId: string, request: Parameters<Adapter["run"]>[0]): Promise<void> {
-    const adapter = this.adapters.get(unitId);
-    if (!adapter) {
+  /**
+   * Turns a request into a job and values this machine accepts, or a refusal.
+   * Asks the requester for a job or value only when one is missing; a value
+   * outside the limits is never asked about, it is refused.
+   */
+  private async prepare(
+    unit: Unit,
+    request: JobRequest,
+    ask: (question: string) => Promise<string>,
+  ): Promise<{ job: string; values: JobValues } | { refused: string; detail?: string }> {
+    const { connector, setup } = unit;
+    const offered = connector.jobs.map((job) => `${job.label} (${job.id})`).join(", ");
+    let spec: JobSpec | undefined = request.job
+      ? connector.jobs.find((job) => job.id === request.job)
+      : connector.jobs.length === 1
+        ? connector.jobs[0]
+        : undefined;
+    if (request.job && !spec) return { refused: `${setup.label} doesn't offer a job called "${request.job}".`, detail: `It offers: ${offered}.` };
+    for (let attempt = 0; !spec && attempt < ASK_ATTEMPTS; attempt++) {
+      const answer = (await ask(`Which job should ${setup.label} run? ${offered}`)).trim().toLowerCase();
+      spec = connector.jobs.find((job) => job.id.toLowerCase() === answer || job.label.toLowerCase() === answer);
+    }
+    if (!spec) return { refused: "No job was chosen.", detail: `${setup.label} offers: ${offered}.` };
+
+    const check = checkValues(spec, request.values ?? {});
+    if (check.outside.length || check.unknown.length)
+      return {
+        refused: `Refused by ${setup.label}'s own limits: ${refusalText(spec, check)}.`,
+        detail:
+          `These limits are set by the machine's owner, in its connector "${connector.id}" on the computer next to the machine. ` +
+          "Legion Cloud and Jira can only narrow them, never raise them. Nothing was started; the machine is still ready.",
+      };
+
+    const values = { ...check.values };
+    for (const key of check.missing) {
+      const valueSpec = spec.values[key]!;
+      let problem = "";
+      for (let attempt = 0; attempt < ASK_ATTEMPTS && !(key in values); attempt++) {
+        const answer = await ask(`${problem ? `${problem}\n` : ""}${questionFor(key, valueSpec)}`);
+        const value = readAnswer(valueSpec, answer);
+        problem = value === undefined ? `I couldn't read "${answer.trim()}".` : (checkValue(key, valueSpec, value) ?? "");
+        if (value !== undefined && !problem) values[key] = value;
+      }
+      if (!(key in values)) return { refused: `No usable ${valueSpec.label?.toLowerCase() ?? key} was given.`, detail: problem || undefined };
+    }
+    return { job: spec.id, values };
+  }
+
+  private async runJob(jobId: string, unitId: string, request: JobRequest): Promise<void> {
+    const unit = this.units.get(unitId);
+    if (!unit) {
       this.send({ type: "job-event", jobId, event: { kind: "fault", reason: `Unknown unit ${unitId}` } });
       return;
     }
     const job: ActiveJob = { unitId, abort: new AbortController() };
     this.jobs.set(jobId, job);
-    this.log.info(`[bridge] ${unitId} starting ${request.issueKey}`);
-    try {
-      const outcome = await adapter.run(request, {
-        signal: job.abort.signal,
-        emit: (event) => this.send({ type: "job-event", jobId, event }),
-        ask: (question) =>
-          new Promise<string>((resolve, reject) => {
-            job.answer = (text) => {
-              job.answer = undefined;
-              resolve(text);
-            };
-            job.abort.signal.addEventListener("abort", () => reject(new CanceledError()), { once: true });
-            this.send({ type: "job-event", jobId, event: { kind: "ask", question } });
-          }),
+    const ask = (question: string) =>
+      new Promise<string>((resolve, reject) => {
+        if (job.abort.signal.aborted) return reject(new CanceledError());
+        job.answer = (text) => {
+          job.answer = undefined;
+          resolve(text);
+        };
+        job.abort.signal.addEventListener("abort", () => reject(new CanceledError()), { once: true });
+        this.send({ type: "job-event", jobId, event: { kind: "ask", question } });
       });
+    try {
+      const prepared = await this.prepare(unit, request, ask);
+      if ("refused" in prepared) {
+        this.log.warn(`[bridge] ${unitId} refused ${request.issueKey}: ${prepared.refused}`);
+        if (!job.abort.signal.aborted)
+          this.send({ type: "job-event", jobId, event: { kind: "failed", reason: prepared.refused, ...(prepared.detail ? { detail: prepared.detail } : {}) } });
+        return;
+      }
+      this.log.info(`[bridge] ${unitId} starting ${request.issueKey} (${prepared.job})`);
+      const outcome = await unit.adapter.run(
+        { ...request, job: prepared.job, values: prepared.values },
+        { signal: job.abort.signal, emit: (event) => this.send({ type: "job-event", jobId, event }), ask },
+      );
       if (!job.abort.signal.aborted) this.send({ type: "job-event", jobId, event: outcome });
       this.log.info(`[bridge] ${unitId} ${outcome.kind} ${request.issueKey}`);
     } catch (error) {
@@ -169,10 +282,10 @@ export class Bridge {
   }
 
   private async selfCheck(unitId: string): Promise<void> {
-    const adapter = this.adapters.get(unitId);
-    if (!adapter) return;
+    const unit = this.units.get(unitId);
+    if (!unit) return;
     try {
-      const result = await adapter.selfCheck();
+      const result = await unit.adapter.selfCheck();
       this.send({ type: "self-check-result", unitId, ...result });
     } catch (error) {
       this.send({ type: "self-check-result", unitId, passed: false, detail: String(error) });

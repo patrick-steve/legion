@@ -1,8 +1,13 @@
 // The shell adapter: any command-line tool becomes a machine.
 //
-// Legion runs `command` once per job, in a fresh work folder, with the work
-// item in the environment:
+// Legion runs the job's command once per job, in a fresh work folder, with the
+// work item and the job's values (already checked against the connector's
+// limits) in the environment:
 //   LEGION_ISSUE_KEY, LEGION_SUMMARY, LEGION_DESCRIPTION, LEGION_WORK_DIR
+//   LEGION_JOB                      the job id, e.g. "cavity"
+//   LEGION_VALUE_<NAME>             one per value, e.g. LEGION_VALUE_DELTA_T=0.005
+//   LEGION_VALUES_FILE              values.json in the work folder (all values, typed)
+// The ticket text is context only: tools take their settings from the values.
 // The command talks back with lines on stdout that start with "@legion":
 //   @legion progress <text>        shown live in Jira
 //   @legion ask <question>         asks the requester; the reply arrives as one line on stdin
@@ -14,16 +19,17 @@
 // "\n" in a text is a line break. Other output is kept as the log tail.
 // Exit 0 without an ending counts as done; any other exit code as a fault.
 //
-// Options: command (argv array, required), selfCheck (argv array),
-// cwd (default: the Bridge's folder), workRoot (default: OS temp), env.
+// Options: jobs ({ jobId: argv }, from the connector) or command (one argv for
+// every job), selfCheck (argv array), cwd (default: the Bridge's folder),
+// workRoot (default: OS temp), env.
 
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { JobRequest } from "../../protocol/protocol.ts";
-import { type Adapter, CanceledError, type JobContext, type JobOutcome } from "./adapter.ts";
+import { envName } from "../../protocol/connector.ts";
+import { type Adapter, CanceledError, type JobContext, type JobOutcome, type RunRequest } from "./adapter.ts";
 
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const TAIL_LINES = 20;
@@ -62,8 +68,13 @@ export function parseLine(line: string): { verb: string; rest: string } | undefi
 type Exit = { code: number | null; signal: NodeJS.Signals | null };
 
 export function createShellAdapter(options: Record<string, unknown> = {}): Adapter {
-  const command = argv(options.command, "command");
-  if (!command) throw new Error('shell adapter: "command" is required');
+  const fallback = argv(options.command, "command");
+  const perJob = new Map<string, string[]>();
+  if (options.jobs !== undefined) {
+    if (typeof options.jobs !== "object" || options.jobs === null) throw new Error('shell adapter: "jobs" must map job ids to commands');
+    for (const [id, value] of Object.entries(options.jobs)) perJob.set(id, argv(value, `jobs.${id}`)!);
+  }
+  if (!fallback && !perJob.size) throw new Error('shell adapter: give each job a "run.command" in the connector');
   const selfCheckCommand = argv(options.selfCheck, "selfCheck");
   const cwd = typeof options.cwd === "string" ? resolve(options.cwd) : process.cwd();
   const workRoot = typeof options.workRoot === "string" ? options.workRoot : tmpdir();
@@ -81,13 +92,20 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
   }
 
   return {
-    async run(request: JobRequest, context: JobContext): Promise<JobOutcome> {
+    async run(request: RunRequest, context: JobContext): Promise<JobOutcome> {
+      const command = perJob.get(request.job) ?? fallback;
+      if (!command) return { kind: "failed", reason: `This machine has no command for the job "${request.job}".` };
       const workDir = await mkdtemp(join(workRoot, `legion-${request.issueKey}-`));
+      const valuesFile = join(workDir, "values.json");
+      await writeFile(valuesFile, JSON.stringify(request.values, null, 2));
       const child = launch(command, {
         LEGION_ISSUE_KEY: request.issueKey,
         LEGION_SUMMARY: request.summary,
         LEGION_DESCRIPTION: request.description,
         LEGION_WORK_DIR: workDir,
+        LEGION_JOB: request.job,
+        LEGION_VALUES_FILE: valuesFile,
+        ...Object.fromEntries(Object.entries(request.values).map(([key, value]) => [`LEGION_VALUE_${envName(key)}`, String(value)])),
       });
       const exited = new Promise<Exit>((resolveExit, rejectExit) => {
         child.once("error", rejectExit);

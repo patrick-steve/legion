@@ -1,7 +1,14 @@
 // A machine adapter: how the Bridge actually drives one kind of machine.
 // Adapters: sim (built in), shell (any command-line tool, e.g. OpenFOAM), later serial (Arduino).
 
+import type { JobValues } from "../../protocol/connector.ts";
 import type { JobEvent, JobRequest } from "../../protocol/protocol.ts";
+
+/**
+ * What an adapter is asked to run: the job and its values, already checked
+ * against the connector's limits by the Bridge. The ticket text is context only.
+ */
+export type RunRequest = JobRequest & { job: string; values: JobValues };
 
 export type JobContext = {
   /** Report progress, a result file, etc. */
@@ -23,17 +30,11 @@ export type JobOutcome =
   | { kind: "fault"; reason: string; detail?: string };
 
 export interface Adapter {
-  run(request: JobRequest, context: JobContext): Promise<JobOutcome>;
+  run(request: RunRequest, context: JobContext): Promise<JobOutcome>;
   selfCheck(): Promise<{ passed: boolean; detail: string }>;
 }
 
-export type UnitConfig = {
-  unitId: string;
-  classKey: string;
-  label: string;
-  adapter: string;
-  options?: Record<string, unknown>;
-};
+export type { UnitSetup as UnitConfig } from "./connector.ts";
 
 export class CanceledError extends Error {
   constructor() {

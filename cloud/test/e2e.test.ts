@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Bridge } from "../../bridge/src/bridge.ts";
+import type { JobEvent } from "../../protocol/protocol.ts";
+import type { Adapter, RunRequest } from "../../bridge/src/adapter.ts";
+import { type AdapterFactory, Bridge } from "../../bridge/src/bridge.ts";
 import { createLegion } from "../src/legion.ts";
 
 const TENANT = "tenant-1";
@@ -62,9 +64,16 @@ function fakeJira() {
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
 
-type TestUnit = { unitId: string; classKey: string; label: string; adapter?: string; options?: Record<string, unknown> };
+type TestUnit = {
+  unitId: string;
+  classKey: string;
+  label: string;
+  adapter?: string;
+  options?: Record<string, unknown>;
+  connector?: Record<string, unknown>;
+};
 
-async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: boolean } = {}) {
+async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: boolean; adapters?: Record<string, AdapterFactory> } = {}) {
   const jira = fakeJira();
   const legion = createLegion({
     appId: "test-app",
@@ -91,7 +100,7 @@ async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: bo
     options: { stepMs: 5 },
     ...unit,
   }));
-  const bridge = new Bridge({ cloudUrl: baseUrl, token: "lb_test", units });
+  const bridge = new Bridge({ cloudUrl: baseUrl, token: "lb_test", units }, { adapters: options.adapters });
   if (options.connect !== false) {
     const connected = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("bridge did not connect")), 3000);
@@ -519,3 +528,160 @@ async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+// --- Phase 0.1: connectors, and limits the machine enforces itself -------------
+
+/** The OpenFOAM cavity's limits, as its connector declares them. */
+const CAVITY_CONNECTOR = {
+  id: "openfoam-cavity",
+  label: "OpenFOAM lid-driven cavity",
+  kind: "recording",
+  jobs: [
+    {
+      id: "cavity",
+      label: "Lid-driven cavity simulation",
+      values: {
+        mesh: { type: "integer", label: "Mesh cells per side", min: 5, max: 200, default: 20 },
+        deltaT: { type: "number", label: "Time step", unit: "s", min: 1e-5, max: 0.1, default: 0.005 },
+        reynolds: { type: "number", label: "Reynolds number", min: 1, max: 2000, required: true },
+      },
+    },
+  ],
+};
+
+/** A machine that records every run it is asked to do. */
+function recordingMachine() {
+  const runs: RunRequest[] = [];
+  const factory: AdapterFactory = (): Adapter => ({
+    async run(request) {
+      runs.push(request);
+      return { kind: "done", summary: `ran mesh ${request.values.mesh} at Re ${request.values.reynolds}` };
+    },
+    async selfCheck() {
+      return { passed: true, detail: "ok" };
+    },
+  });
+  return { runs, factory };
+}
+
+async function cavitySetup(t: TestContext) {
+  const machine = recordingMachine();
+  const fixture = await setup(t, {
+    units: [{ unitId: "cfd-01", classKey: "simulation-server", label: "CFD server 1", connector: CAVITY_CONNECTOR }],
+    adapters: { recording: machine.factory },
+  });
+  return { ...fixture, machine };
+}
+
+test("the Bridge refuses values beyond the machine's own limits even when Legion Cloud sends them", async (t) => {
+  const fixture = await cavitySetup(t);
+  // The hello carried the limits, so Jira can show (and later narrow) them.
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.jobs[0]?.values.mesh?.max, 200);
+
+  // A tampered or buggy Cloud: skip the Cloud's own check and send jobs straight to the Bridge.
+  const events = new Map<string, JobEvent[]>();
+  const original = fixture.legion.jobs.onJobEvent.bind(fixture.legion.jobs);
+  fixture.legion.jobs.onJobEvent = (tenantId, jobId, event) => {
+    events.set(jobId, [...(events.get(jobId) ?? []), event]);
+    original(tenantId, jobId, event);
+  };
+  const tamper = async (jobId: string, job: string, values: Record<string, string | number | boolean>) => {
+    assert.ok(
+      fixture.legion.hub.send(TENANT, "cfd-01", {
+        type: "job-start",
+        jobId,
+        unitId: "cfd-01",
+        request: { issueKey: "SIM-9", summary: "Mesh study", description: "", job, values },
+      }),
+    );
+    await waitFor(() => !!events.get(jobId)?.length);
+    return events.get(jobId)![0]!;
+  };
+
+  const tooBig = await tamper("tampered-1", "cavity", { mesh: 1000, reynolds: 100 });
+  assert.equal(tooBig.kind, "failed");
+  assert.match(tooBig.kind === "failed" ? tooBig.reason : "", /Refused by CFD server 1's own limits: Mesh cells per side: 1000 is outside the limit \(allowed: 5–200\)/);
+  assert.match(tooBig.kind === "failed" ? (tooBig.detail ?? "") : "", /owner, in its connector "openfoam-cavity".*Nothing was started/);
+
+  const smuggled = await tamper("tampered-2", "cavity", { reynolds: 100, solver: "rm -rf /" });
+  assert.match(smuggled.kind === "failed" ? smuggled.reason : "", /doesn't take solver/);
+
+  const wrongType = await tamper("tampered-3", "cavity", { mesh: "80; reboot", reynolds: 100 });
+  assert.match(wrongType.kind === "failed" ? wrongType.reason : "", /Mesh cells per side: must be a whole number/);
+
+  const unknownJob = await tamper("tampered-4", "flash-firmware", {});
+  assert.match(unknownJob.kind === "failed" ? unknownJob.reason : "", /doesn't offer a job called "flash-firmware"/);
+
+  assert.equal(fixture.machine.runs.length, 0, "nothing reached the machine");
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.state, "ready");
+
+  // Still ready: values inside the limits run, with the connector's defaults filled in.
+  const fine = await tamper("ok-1", "cavity", { mesh: 80, reynolds: 100 });
+  assert.deepEqual(fine, { kind: "done", summary: "ran mesh 80 at Re 100" });
+  assert.deepEqual(fixture.machine.runs[0]?.values, { mesh: 80, deltaT: 0.005, reynolds: 100 });
+  assert.equal(fixture.machine.runs[0]?.job, "cavity");
+});
+
+test("Legion Cloud refuses an over-limit request on the ticket before it is ever sent", async (t) => {
+  const fixture = await cavitySetup(t);
+  const updates: string[] = [];
+  const result = await fixture.legion.jobs.start({
+    tenantId: TENANT,
+    taskId: "task-1",
+    classKey: "simulation-server",
+    request: { issueKey: "SIM-10", summary: "Mesh study", description: "", job: "cavity", values: { mesh: 1000, reynolds: 100 } },
+    requestedBy: "user-1",
+    viaAgent: null,
+    invocationType: null,
+    sink: (update) => updates.push(update.kind),
+  });
+  assert.equal(result.ok, false);
+  assert.equal(!result.ok && result.reason, "out-of-scope");
+  assert.match(!result.ok ? result.message : "", /Mesh cells per side: 1000 is outside the limit \(allowed: 5–200\).*owner/);
+  assert.equal(fixture.machine.runs.length, 0);
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.state, "ready");
+});
+
+test("a missing required value becomes a question in Jira, and the answer is held to the limits", async (t) => {
+  const fixture = await cavitySetup(t);
+  const first = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-11" });
+  assert.equal(first.states.at(-1), "INPUT_REQUIRED", first.texts.join(" | "));
+  assert.ok(first.texts.some((text) => text.includes("What reynolds number should I use? (1–2000)")), first.texts.join(" | "));
+
+  const tooHigh = await send(fixture, { classKey: "simulation-server", text: "5000", taskId: first.taskId, contextId: first.contextId });
+  assert.equal(tooHigh.states.at(-1), "INPUT_REQUIRED", tooHigh.texts.join(" | "));
+  assert.ok(tooHigh.texts.some((text) => text.includes("5000 is outside the limit")), tooHigh.texts.join(" | "));
+
+  const fine = await send(fixture, { classKey: "simulation-server", text: "Re 400", taskId: first.taskId, contextId: first.contextId });
+  assert.equal(fine.states.at(-1), "COMPLETED", fine.texts.join(" | "));
+  assert.deepEqual(fixture.machine.runs[0]?.values, { mesh: 20, deltaT: 0.005, reynolds: 400 });
+});
+
+test("an out-of-date Bridge is told to update", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const socket = new WebSocket(fixture.baseUrl.replace("http", "ws") + "/bridge");
+  const reply = await new Promise<string>((resolve, reject) => {
+    socket.addEventListener("open", () =>
+      socket.send(JSON.stringify({ type: "hello", protocol: 1, bridgeToken: "lb_test", bridgeVersion: "0.1.0", units: [] })),
+    );
+    socket.addEventListener("message", (event) => resolve(String(event.data)));
+    socket.addEventListener("error", () => reject(new Error("socket error")));
+  });
+  socket.close();
+  assert.match(JSON.parse(reply).reason, /out of date \(protocol 1; Legion Cloud needs 2\)/);
+});
+
+test("a connector that makes no sense is refused when the Bridge starts, not when a job arrives", () => {
+  const bad = (connector: Record<string, unknown>) => () =>
+    new Bridge({ cloudUrl: "http://127.0.0.1:1", token: "x", units: [{ unitId: "u1", classKey: "test-rig", label: "U1", connector }] });
+  assert.throws(bad({ id: "c", kind: "sim", jobs: [] }), /at least one job/);
+  assert.throws(
+    bad({ id: "c", kind: "sim", jobs: [{ id: "tap", label: "Tap", values: { presses: { type: "integer", min: 10, max: 1 } } }] }),
+    /job 1 is not valid/,
+  );
+  assert.throws(
+    bad({ id: "c", kind: "sim", jobs: [{ id: "tap", label: "Tap", values: { presses: { type: "integer", max: 100, default: 500 } } }] }),
+    /job 1 is not valid/,
+  );
+  assert.throws(bad({ id: "c", kind: "teleport", jobs: [{ id: "tap", label: "Tap", values: {} }] }), /no adapter for connector kind "teleport"/);
+});

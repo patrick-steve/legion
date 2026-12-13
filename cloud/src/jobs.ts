@@ -8,6 +8,7 @@
 // - back in service only after the unit's self-check passes.
 // It knows nothing about A2A; the executor adapts JobUpdates to A2A events.
 
+import { checkValues, refusalText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
 import type { JiraClient } from "./jira.ts";
 import { repairDescription, runRecord } from "./record.ts";
@@ -49,7 +50,7 @@ export type StartInput = {
 
 export type StartResult =
   | { ok: true; runId: string }
-  | { ok: false; reason: "not-permitted" | "unavailable"; message: string; runId: string };
+  | { ok: false; reason: "not-permitted" | "out-of-scope" | "unavailable"; message: string; runId: string };
 
 type Job = {
   runId: string;
@@ -158,6 +159,14 @@ export class JobManager {
       : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
     if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
 
+    const refusal = this.checkRequest(input.request, wanted ? [wanted] : units, input.classKey);
+    if (refusal) {
+      this.event(runId, "refused", refusal);
+      this.handBack(runId, input);
+      this.finishRun(runId, "rejected", refusal, input.jira);
+      return { ok: false, reason: "out-of-scope", message: refusal, runId };
+    }
+
     const job: Job = {
       runId,
       tenantId: input.tenantId,
@@ -228,6 +237,35 @@ export class JobManager {
     const operators = this.store.operators(tenantId, job.classKey);
     if (operators.length && !operators.includes(authorAccountId)) return "not-permitted";
     return this.answer(job.runId, text) ? "answered" : "not-waiting";
+  }
+
+  /**
+   * The early check on a job and its values, against the limits each unit's
+   * connector announced. Refuses only when no unit could take it. The Bridge
+   * checks again before running (it is the real guard); this check means a
+   * request beyond the limits is refused on the ticket and never sent.
+   */
+  private checkRequest(request: JobRequest, units: StoredUnit[], classKey: string): string | undefined {
+    if (request.job === undefined && request.values === undefined) return undefined;
+    const declaring = units.filter((unit) => unit.jobs.length);
+    if (!declaring.length) return undefined; // older Bridges declare no jobs: the Bridge decides
+    const name = this.className(classKey);
+    const reasons: string[] = [];
+    for (const unit of declaring) {
+      const spec = request.job ? unit.jobs.find((job) => job.id === request.job) : unit.jobs.length === 1 ? unit.jobs[0] : undefined;
+      if (!spec) {
+        if (request.job) reasons.push(`${unit.label} doesn't offer a job called "${request.job}"`);
+        else return undefined; // several jobs and none named: the machine asks which
+        continue;
+      }
+      const check = checkValues(spec, request.values ?? {});
+      if (!check.outside.length && !check.unknown.length) return undefined;
+      reasons.push(refusalText(spec, check));
+    }
+    return (
+      `Refused: ${reasons[0]}. These limits are set by the ${name}'s owner, on the computer next to the machine; ` +
+      "Legion and Jira can only narrow them, never raise them."
+    );
   }
 
   /** The units a job may run on: the one it asked for, or the whole pool. */

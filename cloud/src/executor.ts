@@ -310,7 +310,7 @@ _Reply here to answer the machine._`));
           bus,
           taskId,
           contextId,
-          status(result.reason === "not-permitted" ? TaskState.TASK_STATE_REJECTED : TaskState.TASK_STATE_FAILED, taskId, contextId, result.message),
+          status(result.reason === "unavailable" ? TaskState.TASK_STATE_FAILED : TaskState.TASK_STATE_REJECTED, taskId, contextId, result.message),
         );
         return;
       }

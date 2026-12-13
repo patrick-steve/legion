@@ -5,10 +5,13 @@
 // LEGION_BRIDGE_TOKEN overrides the token in the file.
 
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { Bridge, type BridgeConfig } from "./bridge.ts";
 
 const path = process.argv[2] ?? "bridge.config.json";
 const config = JSON.parse(readFileSync(path, "utf8")) as BridgeConfig;
+// Connector files named in the setup are read relative to the setup file.
+config.baseDir ??= dirname(resolve(path));
 if (process.env.LEGION_BRIDGE_TOKEN) config.token = process.env.LEGION_BRIDGE_TOKEN;
 if (!config.cloudUrl || !config.token || !Array.isArray(config.units) || !config.units.length) {
   console.error(`${path} needs cloudUrl, token and at least one unit`);

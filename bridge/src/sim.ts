@@ -4,15 +4,14 @@
 //   "[fault]" the machine faults mid-run (-> out of service + repair ticket)
 // Options: stepMs (default 1500), label for the result file.
 
-import { type Adapter, type JobContext, type JobOutcome, sleep } from "./adapter.ts";
-import type { JobRequest } from "../../protocol/protocol.ts";
+import { type Adapter, type JobContext, type JobOutcome, type RunRequest, sleep } from "./adapter.ts";
 
 export function createSimAdapter(options: Record<string, unknown> = {}): Adapter {
   const stepMs = typeof options.stepMs === "number" ? options.stepMs : 1500;
   let faulted = false;
 
   return {
-    async run(request: JobRequest, context: JobContext): Promise<JobOutcome> {
+    async run(request: RunRequest, context: JobContext): Promise<JobOutcome> {
       const text = `${request.summary}\n${request.description}`.toLowerCase();
       context.emit({ kind: "progress", text: "Self-test passed, starting." });
       await sleep(stepMs, context.signal);

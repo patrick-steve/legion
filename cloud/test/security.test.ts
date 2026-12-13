@@ -22,7 +22,19 @@ test("every Jira-facing route rejects requests without a valid Forge Invocation 
 
 test("bridge messages are validated before use", () => {
   assert.equal(parseBridgeMessage("not json"), undefined);
-  assert.equal(parseBridgeMessage(JSON.stringify({ type: "hello", protocol: 1, bridgeToken: "t", bridgeVersion: "1", units: [{ unitId: 1 }] })), undefined);
+  const hello = (units: unknown[], protocol = 2) => JSON.stringify({ type: "hello", protocol, bridgeToken: "t", bridgeVersion: "1", units });
+  const unit = (jobs: unknown) => ({ unitId: "u", classKey: "test-rig", label: "U", adapter: "sim", jobs });
+  assert.equal(parseBridgeMessage(hello([{ unitId: 1 }])), undefined);
+  assert.equal(parseBridgeMessage(hello([unit(undefined)])), undefined, "protocol 2 units must declare their jobs");
+  assert.equal(parseBridgeMessage(hello([unit([{ id: "tap", label: "Tap", values: { n: { type: "integer", min: 9, max: 1 } } }])])), undefined);
+  assert.equal(parseBridgeMessage(hello([unit([{ id: "tap", label: "Tap", values: { n: { type: "integer", run: "rm -rf /" } } }])]))?.type, "hello");
+  assert.deepEqual(
+    (parseBridgeMessage(hello([unit([{ id: "tap", label: "Tap", values: {}, extra: "dropped" }])])) as { units: Array<{ jobs: unknown }> }).units[0]?.jobs,
+    [{ id: "tap", label: "Tap", values: {} }],
+    "only the known fields of a job are kept",
+  );
+  // An old Bridge's hello is read only so the hub can answer "update"; its machines are never used.
+  assert.deepEqual((parseBridgeMessage(hello([{ unitId: 1 }], 1)) as { units: unknown[] }).units, []);
   assert.equal(parseBridgeMessage(JSON.stringify({ type: "job-event", jobId: "j", event: { kind: "explode" } })), undefined);
   assert.equal(parseBridgeMessage(JSON.stringify({ type: "unit-status", unitId: "u", state: "offline" })), undefined);
   assert.deepEqual(parseBridgeMessage(JSON.stringify({ type: "job-event", jobId: "j", event: { kind: "done", summary: "ok" } })), {

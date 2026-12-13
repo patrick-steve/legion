@@ -5,6 +5,7 @@
 // in-memory in bridges.ts. A unit whose bridge is offline is shown as offline.
 
 import { DatabaseSync } from "node:sqlite";
+import { type JobSpec, parseJobSpec } from "../../protocol/connector.ts";
 import type { UnitInfo, UnitState } from "../../protocol/protocol.ts";
 
 export type StoredUnit = UnitInfo & {
@@ -122,6 +123,12 @@ export class Store {
       ["requester_name", "TEXT"],
     ] as const)
       if (!columns.has(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
+    // Protocol 2: each unit's connector id and its jobs (with their hard limits), as JSON.
+    const unitColumns = new Set(
+      (this.db.prepare("PRAGMA table_info(units)").all() as Row[]).map((row) => String(row.name)),
+    );
+    for (const name of ["connector", "jobs"])
+      if (!unitColumns.has(name)) this.db.exec(`ALTER TABLE units ADD COLUMN ${name} TEXT`);
     this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_issue ON runs (tenant_id, issue_key, started_at)");
   }
 
@@ -182,13 +189,22 @@ export class Store {
   /** Registers units a bridge announced. Keeps the stored state of known units. */
   registerUnits(tenantId: string, units: UnitInfo[]): void {
     const statement = this.db.prepare(
-      `INSERT INTO units (tenant_id, unit_id, class_key, label, adapter, state)
-       VALUES (?, ?, ?, ?, ?, 'ready')
+      `INSERT INTO units (tenant_id, unit_id, class_key, label, adapter, connector, jobs, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'ready')
        ON CONFLICT(tenant_id, unit_id) DO UPDATE SET
-         class_key = excluded.class_key, label = excluded.label, adapter = excluded.adapter`,
+         class_key = excluded.class_key, label = excluded.label, adapter = excluded.adapter,
+         connector = excluded.connector, jobs = excluded.jobs`,
     );
     for (const unit of units)
-      statement.run(tenantId, unit.unitId, unit.classKey, unit.label, unit.adapter);
+      statement.run(
+        tenantId,
+        unit.unitId,
+        unit.classKey,
+        unit.label,
+        unit.adapter,
+        unit.connector ?? null,
+        JSON.stringify(unit.jobs ?? []),
+      );
   }
 
   setUnitState(
@@ -353,6 +369,17 @@ export class Store {
   }
 }
 
+/** Stored job descriptions, re-checked on the way out (units from before protocol 2 have none). */
+function parseJobs(raw: unknown): JobSpec[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const value = JSON.parse(raw);
+    return Array.isArray(value) ? value.map(parseJobSpec).filter((job): job is JobSpec => !!job) : [];
+  } catch {
+    return [];
+  }
+}
+
 function toUnit(row: Row): StoredUnit {
   return {
     tenantId: String(row.tenant_id),
@@ -360,6 +387,8 @@ function toUnit(row: Row): StoredUnit {
     classKey: String(row.class_key),
     label: String(row.label),
     adapter: String(row.adapter),
+    ...(row.connector ? { connector: String(row.connector) } : {}),
+    jobs: parseJobs(row.jobs),
     state: String(row.state) as StoredUnit["state"],
     reason: str(row.reason),
   };

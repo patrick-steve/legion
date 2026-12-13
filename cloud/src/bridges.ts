@@ -86,12 +86,10 @@ export class BridgeHub implements BridgeLink {
         }
         const tenantId = this.store.bridgeTenant(message.bridgeToken);
         if (!tenantId || message.protocol !== PROTOCOL_VERSION) {
-          socket.send(
-            JSON.stringify({
-              type: "reject",
-              reason: tenantId ? "unsupported protocol version" : "unknown pairing token",
-            } satisfies CloudMessage),
-          );
+          const reason = !tenantId
+            ? "unknown pairing token"
+            : `This Legion Bridge is out of date (protocol ${message.protocol}; Legion Cloud needs ${PROTOCOL_VERSION}). Update the Bridge and start it again.`;
+          socket.send(JSON.stringify({ type: "reject", reason } satisfies CloudMessage));
           socket.close(4003, "rejected");
           return;
         }
