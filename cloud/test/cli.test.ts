@@ -96,7 +96,7 @@ test("a fresh computer joins with one command, remembers it, and lists its machi
   legion.store.addPairingCode({ code: "K7Q4MX", tenantId: TENANT, label: "Lab PC", createdBy: null, expiresAt: new Date(Date.now() + 600_000) });
   const first = await startUntilOnline(["--code", "k7q-4mx"], env);
   assert.match(first.out(), /Paired with Legion as "Lab PC"/);
-  assert.match(first.out(), /Online: press-01 \(Test Rig\)/);
+  assert.match(first.out(), /Online: press-01 as Test Rig\. Assign Test Rig a work item in Jira\./);
   assert.deepEqual(legion.store.unit(TENANT, "press-01")?.jobs.map((job) => job.id), ["press"]);
   await stopChild(first.child);
 

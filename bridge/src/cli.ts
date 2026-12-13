@@ -139,6 +139,19 @@ async function remove(name: string | undefined) {
   console.log(`Removed ${name} from this computer. Its history stays in Jira.`);
 }
 
+/** "Online: press-01, press-02 as Test Rig. Assign Test Rig a work item in Jira." (the assignee's exact name) */
+function onlineLine(units: UnitSetup[]): string {
+  const byType = new Map<string, string[]>();
+  for (const unit of units) {
+    const type = MACHINE_TYPES[unit.classKey] ?? unit.classKey;
+    byType.set(type, [...(byType.get(type) ?? []), unit.unitId]);
+  }
+  const groups = [...byType].map(([type, names]) => `${names.join(", ")} as ${type}`).join("; ");
+  const types = [...byType.keys()];
+  const whom = types.length === 1 ? types[0] : `${types.slice(0, -1).join(", ")} or ${types.at(-1)}`;
+  return `Online: ${groups}. Assign ${whom} a work item in Jira.`;
+}
+
 // --- start (pair if needed, then run) --------------------------------------
 async function start(flags: Record<string, string | undefined>) {
   const saved = await loadCredential(credentialPath());
@@ -175,8 +188,7 @@ async function start(flags: Record<string, string | undefined>) {
       {
         log: { info: (message) => console.log(message), warn: (message) => console.warn(message) },
         onState: (state, detail) => {
-          if (state === "connected")
-            console.log(`Online: ${units.map((unit) => `${unit.unitId} (${MACHINE_TYPES[unit.classKey] ?? unit.classKey})`).join(", ")}. Assign them work in Jira. Ctrl+C stops.`);
+          if (state === "connected") console.log(`${onlineLine(units)} Ctrl+C stops.`);
           if (state === "rejected") {
             console.error(
               detail === "unknown pairing token"
@@ -201,6 +213,10 @@ async function start(flags: Record<string, string | undefined>) {
 }
 
 // --- main ------------------------------------------------------------------
+if (typeof WebSocket === "undefined") {
+  console.error(`legion-bridge needs Node.js 22 or later (this is ${process.version}). Get it from nodejs.org, then run the same command again.`);
+  process.exit(1);
+}
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
   options: {

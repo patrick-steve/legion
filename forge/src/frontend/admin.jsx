@@ -175,6 +175,7 @@ function App() {
             <Text>
               The code works once and lasts {pairing.minutes} minutes. The machine then appears on this page.
             </Text>
+            <Text>Needs Node.js 22 or later on that computer (nodejs.org).</Text>
           </Stack>
         </SectionMessage>
       )}
