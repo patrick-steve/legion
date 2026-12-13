@@ -57,7 +57,7 @@ export function parseValueSpec(value: unknown): ValueSpec | undefined {
     return undefined;
   const spec = value as ValueSpec;
   if (spec.min !== undefined && spec.max !== undefined && spec.min > spec.max) return undefined;
-  if (spec.default !== undefined && checkOne(spec, spec.default) !== undefined) return undefined;
+  if (spec.default !== undefined && problemFor("default", spec, spec.default, "the machine") !== undefined) return undefined;
   return spec;
 }
 
@@ -76,7 +76,6 @@ export function parseJobSpec(value: unknown): JobSpec | undefined {
 }
 
 const nameOf = (key: string, spec: ValueSpec) => spec.label ?? key;
-const withUnit = (value: JobValue, spec: ValueSpec) => `${value}${spec.unit ? ` ${spec.unit}` : ""}`;
 
 /** "5–200", "at least 1 s", "one of: fast, thorough"; empty when anything goes. */
 export function describeLimit(spec: ValueSpec): string {
@@ -90,28 +89,41 @@ export function describeLimit(spec: ValueSpec): string {
   return "";
 }
 
-/** Why one value breaks its spec, or undefined if it's fine. */
-function checkOne(spec: ValueSpec, value: unknown): string | undefined {
+/** 1000 -> "1,000"; 0.00001 stays "0.00001". */
+const formatNumber = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
+
+/** "1,000 presses", "0.5 s time step". */
+const valuePhrase = (key: string, spec: ValueSpec, value: number) =>
+  `${formatNumber(value)}${spec.unit ? ` ${spec.unit}` : ""} ${nameOf(key, spec).toLowerCase()}`;
+
+type Problem = { text: string; /** true when the value breaks a limit the owner set (not just a typo). */ limit: boolean };
+
+/**
+ * Why one value breaks its spec, in words a judge reads in two seconds, or
+ * undefined if it's fine. `who` names the machine ("rig-01"), so a refusal
+ * reads as a teammate saying no, not as an error.
+ */
+function problemFor(key: string, spec: ValueSpec, value: unknown, who: string): Problem | undefined {
+  const name = nameOf(key, spec).toLowerCase();
   const limit = describeLimit(spec);
-  const allowed = limit ? ` (allowed: ${limit})` : "";
   switch (spec.type) {
     case "boolean":
-      if (typeof value !== "boolean") return `must be yes or no`;
-      return undefined;
+      return typeof value === "boolean" ? undefined : { text: `${name} must be yes or no`, limit: false };
     case "string":
-      if (typeof value !== "string") return `must be text`;
+      if (typeof value !== "string") return { text: `${name} must be text`, limit: false };
       break;
     case "integer":
-      if (typeof value !== "number" || !Number.isInteger(value)) return `must be a whole number${allowed}`;
+      if (typeof value !== "number" || !Number.isInteger(value)) return { text: `${name} must be a whole number`, limit: false };
       break;
     case "number":
-      if (typeof value !== "number" || !Number.isFinite(value)) return `must be a number${allowed}`;
+      if (typeof value !== "number" || !Number.isFinite(value)) return { text: `${name} must be a number`, limit: false };
       break;
   }
-  if (spec.enum && !spec.enum.includes(value as string | number)) return `${String(value)} is not allowed${allowed}`;
+  if (spec.enum && !spec.enum.includes(value as string | number))
+    return { text: `${String(value)} isn't an allowed ${name} (${spec.enum.join(", ")})`, limit: true };
   if (typeof value === "number") {
-    if ((spec.min !== undefined && value < spec.min) || (spec.max !== undefined && value > spec.max))
-      return `${withUnit(value, spec)} is outside the limit${allowed}`;
+    const side = spec.max !== undefined && value > spec.max ? "over" : spec.min !== undefined && value < spec.min ? "under" : undefined;
+    if (side) return { text: `${valuePhrase(key, spec, value)} is ${side} ${who}'s limit (${limit})`, limit: true };
   }
   return undefined;
 }
@@ -120,16 +132,16 @@ export type ValueCheck = {
   ok: boolean;
   /** The values to run with: the ones given, plus defaults. Only complete when ok. */
   values: JobValues;
-  /** Values that break the limits: never run. */
-  outside: string[];
+  /** Values that break the spec: never run. */
+  outside: Problem[];
   /** Values the job doesn't take: never run (no smuggled settings). */
   unknown: string[];
   /** Required values nobody gave: ask for them. */
   missing: string[];
 };
 
-/** Checks values against a job's spec, filling in defaults. */
-export function checkValues(job: JobSpec, given: Record<string, unknown>): ValueCheck {
+/** Checks values against a job's spec, filling in defaults. `who` names the machine in messages. */
+export function checkValues(job: JobSpec, given: Record<string, unknown>, who = "this machine"): ValueCheck {
   const result: ValueCheck = { ok: false, values: {}, outside: [], unknown: [], missing: [] };
   for (const key of Object.keys(given)) if (!(key in job.values)) result.unknown.push(key);
   for (const [key, spec] of Object.entries(job.values)) {
@@ -138,19 +150,27 @@ export function checkValues(job: JobSpec, given: Record<string, unknown>): Value
       if (spec.required) result.missing.push(key);
       continue;
     }
-    const problem = checkOne(spec, value);
-    if (problem) result.outside.push(`${nameOf(key, spec)}: ${problem}`);
+    const problem = problemFor(key, spec, value, who);
+    if (problem) result.outside.push(problem);
     else result.values[key] = value as JobValue;
   }
   result.ok = !result.outside.length && !result.unknown.length && !result.missing.length;
   return result;
 }
 
-/** One sentence for a refused request. */
-export function refusalText(job: JobSpec, check: ValueCheck): string {
-  const parts = [...check.outside];
-  if (check.unknown.length) parts.push(`${job.label} doesn't take ${check.unknown.join(", ")}`);
-  return parts.join("; ");
+/**
+ * The line a judge reads: "Refused: 1,000 presses is over rig-01's limit
+ * (1–200), set by its owner. Nothing ran. Only the owner can raise it."
+ */
+export function refusalText(check: ValueCheck, who = "this machine"): string {
+  const others = [
+    ...check.unknown.map((key) => `${who} doesn't take a "${key}" setting`),
+    ...check.outside.filter((problem) => !problem.limit).map((problem) => problem.text),
+  ];
+  const limits = check.outside.filter((problem) => problem.limit).map((problem) => problem.text);
+  // Limit problems go last, so "set by its owner" attaches to a limit.
+  const parts = [...others, ...limits].join("; ");
+  return limits.length ? `Refused: ${parts}, set by its owner. Nothing ran. Only the owner can raise it.` : `Refused: ${parts}. Nothing ran.`;
 }
 
 /** The question asked when a required value is missing. */
@@ -177,9 +197,9 @@ export function readAnswer(spec: ValueSpec, answer: string): JobValue | undefine
 }
 
 /** Checks a single value (used for answers to a missing-value question). */
-export function checkValue(key: string, spec: ValueSpec, value: unknown): string | undefined {
-  const problem = checkOne(spec, value);
-  return problem ? `${nameOf(key, spec)}: ${problem}` : undefined;
+export function checkValue(key: string, spec: ValueSpec, value: unknown, who = "this machine"): string | undefined {
+  const problem = problemFor(key, spec, value, who)?.text;
+  return problem ? problem.charAt(0).toUpperCase() + problem.slice(1) + "." : undefined;
 }
 
 /** "deltaT" -> "DELTA_T", for LEGION_VALUE_<NAME> environment variables. */

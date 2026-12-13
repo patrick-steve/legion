@@ -159,7 +159,7 @@ export class JobManager {
       : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
     if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
 
-    const refusal = this.checkRequest(input.request, wanted ? [wanted] : units, input.classKey);
+    const refusal = this.checkRequest(input.request, wanted ? [wanted] : units);
     if (refusal) {
       this.event(runId, "refused", refusal);
       this.handBack(runId, input);
@@ -245,11 +245,10 @@ export class JobManager {
    * checks again before running (it is the real guard); this check means a
    * request beyond the limits is refused on the ticket and never sent.
    */
-  private checkRequest(request: JobRequest, units: StoredUnit[], classKey: string): string | undefined {
+  private checkRequest(request: JobRequest, units: StoredUnit[]): string | undefined {
     if (request.job === undefined && request.values === undefined) return undefined;
     const declaring = units.filter((unit) => unit.jobs.length);
     if (!declaring.length) return undefined; // older Bridges declare no jobs: the Bridge decides
-    const name = this.className(classKey);
     const reasons: string[] = [];
     for (const unit of declaring) {
       const spec = request.job ? unit.jobs.find((job) => job.id === request.job) : unit.jobs.length === 1 ? unit.jobs[0] : undefined;
@@ -258,14 +257,11 @@ export class JobManager {
         else return undefined; // several jobs and none named: the machine asks which
         continue;
       }
-      const check = checkValues(spec, request.values ?? {});
+      const check = checkValues(spec, request.values ?? {}, unit.unitId);
       if (!check.outside.length && !check.unknown.length) return undefined;
-      reasons.push(refusalText(spec, check));
+      reasons.push(refusalText(check, unit.unitId));
     }
-    return (
-      `Refused: ${reasons[0]}. These limits are set by the ${name}'s owner, on the computer next to the machine; ` +
-      "Legion and Jira can only narrow them, never raise them."
-    );
+    return reasons[0]?.startsWith("Refused:") ? reasons[0] : `Refused: ${reasons[0]}. Nothing ran.`;
   }
 
   /** The units a job may run on: the one it asked for, or the whole pool. */

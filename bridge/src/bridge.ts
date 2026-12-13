@@ -212,13 +212,15 @@ export class Bridge {
     }
     if (!spec) return { refused: "No job was chosen.", detail: `${setup.label} offers: ${offered}.` };
 
-    const check = checkValues(spec, request.values ?? {});
+    const who = setup.unitId;
+    const check = checkValues(spec, request.values ?? {}, who);
     if (check.outside.length || check.unknown.length)
       return {
-        refused: `Refused by ${setup.label}'s own limits: ${refusalText(spec, check)}.`,
+        refused: refusalText(check, who),
+        // For the run record: where the limit lives and who can change it.
         detail:
-          `These limits are set by the machine's owner, in its connector "${connector.id}" on the computer next to the machine. ` +
-          "Legion Cloud and Jira can only narrow them, never raise them. Nothing was started; the machine is still ready.",
+          `The limits live in the connector "${connector.id}" on the computer next to ${who}, under its owner's control. ` +
+          `Legion Cloud and Jira can only narrow them, never raise them. ${who} is still ready.`,
       };
 
     const values = { ...check.values };
@@ -228,7 +230,7 @@ export class Bridge {
       for (let attempt = 0; attempt < ASK_ATTEMPTS && !(key in values); attempt++) {
         const answer = await ask(`${problem ? `${problem}\n` : ""}${questionFor(key, valueSpec)}`);
         const value = readAnswer(valueSpec, answer);
-        problem = value === undefined ? `I couldn't read "${answer.trim()}".` : (checkValue(key, valueSpec, value) ?? "");
+        problem = value === undefined ? `I couldn't read "${answer.trim()}".` : (checkValue(key, valueSpec, value, who) ?? "");
         if (value !== undefined && !problem) values[key] = value;
       }
       if (!(key in values)) return { refused: `No usable ${valueSpec.label?.toLowerCase() ?? key} was given.`, detail: problem || undefined };
