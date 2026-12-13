@@ -1,0 +1,521 @@
+// End to end: fake Jira + real Legion Cloud + real Legion Bridge (sim machines),
+// driven by A2A JSON-RPC requests shaped like the ones Jira sends.
+
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Bridge } from "../../bridge/src/bridge.ts";
+import { createLegion } from "../src/legion.ts";
+
+const TENANT = "tenant-1";
+const API = "https://api.example.test/ex/jira/tenant-1";
+
+type JiraCall = { method: string; path: string; body?: unknown; token?: string };
+
+function fakeJira() {
+  const calls: JiraCall[] = [];
+  let nextIssue = 100;
+  const json = (value: unknown, status = 200) =>
+    new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? "GET";
+    const path = url.pathname.replace("/ex/jira/tenant-1", "") + url.search;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "");
+    calls.push({ method, path, body, token });
+    if (method === "GET" && path.startsWith("/rest/api/3/issue/") && !path.includes("createmeta")) {
+      const key = decodeURIComponent(path.split("/")[5]?.split("?")[0] ?? "");
+      const summaries: Record<string, string> = {
+        "PLAT-2": "Calibrate the sensor [ask]",
+        "PLAT-3": "Stress test [fault]",
+        "SIM-3": "Mesh study, run on cfd-02 please",
+        "SIM-4": "Second mesh study",
+        "SIM-5": "Mesh study on CFD server 2",
+        "SIM-6": "Mesh study on Simulation Server 2",
+        "SIM-7": "failed",
+      };
+      return json({
+        key,
+        fields: {
+          summary: summaries[key] ?? `Run test for ${key}`,
+          description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Use the standard profile." }] }] },
+          project: { key: "PLAT" },
+          assignee: { accountId: "agent-test-rig" },
+        },
+      });
+    }
+    if (method === "POST" && path.endsWith("/comment")) return json({ id: String(calls.length) }, 201);
+    if (method === "PUT" && path.endsWith("/assignee")) return new Response(null, { status: 204 });
+    if (method === "POST" && path.endsWith("/attachments")) return json([{ id: String(calls.length) }]);
+    if (method === "GET" && path.includes("/createmeta/"))
+      return json({ issueTypes: [{ id: "1", name: "Sub-task", subtask: true }, { id: "2", name: "Task", subtask: false }] });
+    if (method === "POST" && path === "/rest/api/3/issue") return json({ key: `PLAT-${nextIssue++}` }, 201);
+    if (method === "POST" && path === "/rest/api/3/issueLink") return new Response(null, { status: 201 });
+    if (method === "GET" && path.startsWith("/rest/api/3/mypermissions"))
+      return json({ permissions: { ADMINISTER: { havePermission: true } } });
+    return json({ error: "unexpected" }, 404);
+  }) as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+type Fixture = Awaited<ReturnType<typeof setup>>;
+
+type TestUnit = { unitId: string; classKey: string; label: string; adapter?: string; options?: Record<string, unknown> };
+
+async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: boolean } = {}) {
+  const jira = fakeJira();
+  const legion = createLegion({
+    appId: "test-app",
+    jiraFetch: jira.fetchImpl,
+    selfCheckTimeoutMs: 2000,
+    watcherGraceMs: 20,
+    // Stands in for FIT verification: the test names the user in a header.
+    authMiddleware: (request, _response, next) => {
+      const user = String(request.headers["x-test-user"] ?? "user-1");
+      (request as unknown as { forgeRemoteContext: unknown }).forgeRemoteContext = {
+        fit: { sub: user, principal: user, app: { apiBaseUrl: API }, context: { cloudId: `ari:cloud:jira::site/${TENANT}` } },
+        forwardedTokens: { system: { token: String(request.headers["x-test-system-token"] ?? "system-token") }, user: { token: "user-token" } },
+      };
+      next();
+    },
+  });
+  await new Promise<void>((resolve) => legion.http.listen(0, "127.0.0.1", resolve));
+  const port = (legion.http.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  legion.store.addBridge("lb_test", TENANT, "Test bridge");
+
+  const units = (options.units ?? [{ unitId: "rig-01", classKey: "test-rig", label: "Test rig 1" }]).map((unit) => ({
+    adapter: "sim",
+    options: { stepMs: 5 },
+    ...unit,
+  }));
+  const bridge = new Bridge({ cloudUrl: baseUrl, token: "lb_test", units });
+  if (options.connect !== false) {
+    const connected = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("bridge did not connect")), 3000);
+      (bridge as unknown as { onState: (state: string) => void }).onState = (state) => {
+        if (state === "connected") {
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+    });
+    bridge.start();
+    await connected;
+  }
+  t.after(async () => {
+    bridge.stop();
+    await legion.close();
+  });
+  return { legion, bridge, jira, baseUrl };
+}
+
+type Streamed = { states: string[]; texts: string[]; taskId?: string; contextId?: string; artifacts: string[] };
+
+async function send(
+  fixture: Fixture,
+  input: { classKey?: string; issueKey?: string; text?: string; taskId?: string; contextId?: string; user?: string },
+): Promise<Streamed> {
+  const parts: unknown[] = [];
+  if (input.text) parts.push({ text: input.text });
+  if (input.issueKey)
+    parts.push({ data: { issue: { id: "10001", key: input.issueKey, fields: {} }, invocationType: "ISSUE_ASSIGNMENT", userAccountId: input.user ?? "user-1" } });
+  const response = await fetch(`${fixture.baseUrl}/a2a/${input.classKey ?? "test-rig"}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "a2a-version": "1.0", "x-test-user": input.user ?? "user-1" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: crypto.randomUUID(),
+      method: "SendStreamingMessage",
+      params: {
+        message: {
+          messageId: crypto.randomUUID(),
+          role: "ROLE_USER",
+          parts,
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          contextId: input.contextId ?? crypto.randomUUID(),
+        },
+      },
+    }),
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const body = await response.text();
+  const out: Streamed = { states: [], texts: [], artifacts: [] };
+  for (const line of body.split("\n")) {
+    if (!line.startsWith("data:")) continue;
+    const message = JSON.parse(line.slice(5)) as { result?: Record<string, any>; error?: unknown };
+    assert.equal(message.error, undefined, JSON.stringify(message.error));
+    const result = message.result ?? {};
+    const task = result.task;
+    const update = result.statusUpdate;
+    if (task) {
+      out.taskId = task.id;
+      out.contextId = task.contextId;
+    }
+    const status = task?.status ?? update?.status;
+    if (status) {
+      out.states.push(String(status.state).replace("TASK_STATE_", ""));
+      for (const part of status.message?.parts ?? []) {
+        const value = part.text ?? part.content?.value;
+        if (typeof value === "string") out.texts.push(value);
+      }
+    }
+    if (result.artifactUpdate) out.artifacts.push(result.artifactUpdate.artifact.name);
+  }
+  return out;
+}
+
+const comments = (fixture: Fixture, issueKey: string) =>
+  fixture.jira.calls
+    .filter((call) => call.method === "POST" && call.path === `/rest/api/3/issue/${issueKey}/comment`)
+    .map((call) => JSON.stringify(call.body));
+
+test("a ticket assigned to a machine class runs on a unit and gets a run record", async (t) => {
+  const fixture = await setup(t);
+  const result = await send(fixture, { issueKey: "PLAT-1" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => text.includes("Test rig 1")));
+  assert.deepEqual(result.artifacts, ["PLAT-1-result.csv"]);
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-1");
+  assert.ok(record, "run record comment written");
+  assert.match(record, /run record/);
+  assert.match(record, /Assigned by/);
+  assert.match(record, /"mention","attrs":\{"id":"user-1"\}/);
+  assert.match(record, /Test rig 1 \(rig-01\)/);
+  assert.match(record, /Completed/);
+  assert.ok(
+    fixture.jira.calls.some((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-1/attachments"),
+    "result file attached to the work item",
+  );
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+});
+
+test("the machine asks a question in Jira and resumes with the reply", async (t) => {
+  const fixture = await setup(t);
+  const first = await send(fixture, { issueKey: "PLAT-2" });
+  assert.equal(first.states.at(-1), "INPUT_REQUIRED", first.texts.join(" | "));
+  assert.ok(first.texts.some((text) => text.includes("Which setting")));
+  const second = await send(fixture, { text: "B", taskId: first.taskId, contextId: first.contextId });
+  assert.equal(second.states.at(-1), "COMPLETED", second.texts.join(" | "));
+  assert.ok(second.texts.some((text) => text.includes("setting B")));
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-2");
+  assert.match(record ?? "", /Answer: B/);
+});
+
+test("a machine fault raises a repair ticket, blocks the request, and takes the unit out of service until a self-check passes", async (t) => {
+  const fixture = await setup(t);
+  const result = await send(fixture, { issueKey: "PLAT-3" });
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.ok(result.texts.some((text) => text.includes("Motor stalled") && text.includes("PLAT-100")), result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+
+  const created = fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue");
+  assert.ok(created);
+  const fields = (created.body as { fields: Record<string, any> }).fields;
+  assert.match(fields.summary, /^Repair: Test rig 1 \(rig-01\) — Motor stalled/);
+  assert.deepEqual(fields.issuetype, { id: "2" });
+  const link = fixture.jira.calls.find((call) => call.path === "/rest/api/3/issueLink");
+  assert.deepEqual(link?.body, { type: { name: "Blocks" }, outwardIssue: { key: "PLAT-3" }, inwardIssue: { key: "PLAT-100" } });
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "out-of-service");
+  assert.match(comments(fixture, "PLAT-3")[0] ?? "", /PLAT-100/);
+
+  const blocked = await send(fixture, { issueKey: "PLAT-4" });
+  assert.equal(blocked.states.at(-1), "FAILED");
+  assert.ok(blocked.texts.some((text) => text.includes("out of service")), blocked.texts.join(" | "));
+
+  const check = await fixture.legion.jobs.requestSelfCheck(TENANT, "rig-01");
+  assert.equal(check.passed, true);
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+  const after = await send(fixture, { issueKey: "PLAT-5" });
+  assert.equal(after.states.at(-1), "COMPLETED");
+});
+
+test("a job that fails on its own terms leaves the machine in service, with no repair ticket", async (t) => {
+  const tool = fileURLToPath(new URL("../../bridge/test/fixtures/tool.mjs", import.meta.url));
+  const fixture = await setup(t, {
+    units: [{ unitId: "cfd-01", classKey: "simulation-server", label: "CFD server 1", adapter: "shell", options: { command: [process.execPath, tool] } }],
+  });
+  const result = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-7" });
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.ok(result.texts.some((text) => text.includes("Settings refused") && text.includes("stays in service")), result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  assert.equal(fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue"), undefined);
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.state, "ready");
+  const record = comments(fixture, "SIM-7")[0] ?? "";
+  assert.match(record, /❌ Failed — Settings refused/);
+  assert.match(record, /first line/);
+  assert.doesNotMatch(record, /Repair ticket/);
+});
+
+test("only listed operators can run a machine class", async (t) => {
+  const fixture = await setup(t);
+  fixture.legion.store.setOperators(TENANT, "test-rig", ["operator-9"]);
+  const denied = await send(fixture, { issueKey: "PLAT-6", user: "user-1" });
+  assert.equal(denied.states.at(-1), "REJECTED");
+  assert.ok(denied.texts.some((text) => text.includes("Only listed operators")));
+  await fixture.legion.jobs.settled();
+  // The refused work item goes back to the person who assigned it.
+  const handBack = fixture.jira.calls.find((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-6/assignee");
+  assert.deepEqual(handBack?.body, { accountId: "user-1" });
+  const allowed = await send(fixture, { issueKey: "PLAT-7", user: "operator-9" });
+  assert.equal(allowed.states.at(-1), "COMPLETED");
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "PLAT-6")[0] ?? "", /Not run/);
+});
+
+test("when an AI agent assigned the machine, the record names the agent and the approving person", async (t) => {
+  const fixture = await setup(t);
+  const announce = await fetch(`${fixture.baseUrl}/forge/agent-assignment`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-test-user": "user-1" },
+    body: JSON.stringify({ issueKey: "PLAT-8", agentName: "Ops Planner" }),
+  });
+  assert.equal(announce.status, 204);
+  const result = await send(fixture, { issueKey: "PLAT-8", user: "user-1" });
+  assert.equal(result.states.at(-1), "COMPLETED");
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-8");
+  assert.match(record ?? "", /Ops Planner \(AI agent\) · approved by /);
+  assert.match(record ?? "", /"id":"user-1"/);
+  // The note is used once: a later human assignment is not attributed to the agent.
+  const again = await send(fixture, { issueKey: "PLAT-8", user: "user-1" });
+  assert.equal(again.states.at(-1), "COMPLETED");
+  await fixture.legion.jobs.settled();
+  assert.doesNotMatch(comments(fixture, "PLAT-8")[1] ?? "", /AI agent/);
+});
+
+const jwt = (expiresInMs: number) =>
+  `x.${Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + expiresInMs) / 1000) })).toString("base64url")}.y`;
+
+test("a long run writes its record with the newest app token, not the one it started with", async (t) => {
+  const fixture = await setup(t);
+  const soonExpired = jwt(60_000);
+  const fresh = jwt(4 * 60 * 60_000);
+  // The run starts with a token that is about to expire and waits for an answer...
+  const response = await fetch(`${fixture.baseUrl}/a2a/test-rig`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "a2a-version": "1.0", "x-test-user": "user-1", "x-test-system-token": soonExpired },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "1",
+      method: "SendStreamingMessage",
+      params: {
+        message: {
+          messageId: crypto.randomUUID(),
+          role: "ROLE_USER",
+          parts: [{ data: { issue: { id: "10001", key: "PLAT-2", fields: {} }, invocationType: "ISSUE_ASSIGNMENT", userAccountId: "user-1" } }],
+          contextId: crypto.randomUUID(),
+        },
+      },
+    }),
+  });
+  await response.text();
+  const active = fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2");
+  assert.ok(active?.waiting, "the machine is waiting for an answer");
+  // ...hours pass; the hourly trigger brings a fresh token...
+  const refresh = await fetch(`${fixture.baseUrl}/forge/refresh`, { method: "POST", headers: { "x-test-system-token": fresh } });
+  assert.equal(refresh.status, 200);
+  assert.ok((fixture.legion.appTokens.minutesLeft(TENANT) ?? 0) > 200);
+  // ...and the run finishes without any further call from Jira.
+  assert.ok(fixture.legion.jobs.answer(active.runId, "B"));
+  await waitFor(() => comments(fixture, "PLAT-2").some((body) => body.includes("Answer: B")));
+  await fixture.legion.jobs.settled();
+  const record = fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-2/comment");
+  assert.equal(record?.token, fresh);
+  const attachment = fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-2/attachments");
+  assert.equal(attachment?.token, fresh, "result files are attached with the newest token too");
+});
+
+test("when every unit is busy the request waits in the queue, then runs", async (t) => {
+  const fixture = await setup(t);
+  const [first, second] = await Promise.all([send(fixture, { issueKey: "PLAT-10" }), send(fixture, { issueKey: "PLAT-11" })]);
+  assert.equal(first.states.at(-1), "COMPLETED");
+  assert.equal(second.states.at(-1), "COMPLETED");
+  const queued = [first, second].find((result) => result.texts.some((text) => text.includes("in the queue")));
+  assert.ok(queued, "one request was queued");
+});
+
+test("a pool spreads work across units of the same class", async (t) => {
+  const fixture = await setup(t, {
+    units: [
+      { unitId: "cfd-01", classKey: "simulation-server", label: "CFD server 1" },
+      { unitId: "cfd-02", classKey: "simulation-server", label: "CFD server 2" },
+    ],
+  });
+  const results = await Promise.all([
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-1" }),
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-2" }),
+  ]);
+  const used = results.map((result) => result.texts.find((text) => text.startsWith("Running on")) ?? "").sort();
+  assert.deepEqual(used, ["Running on **CFD server 1** (cfd-01).", "Running on **CFD server 2** (cfd-02)."]);
+});
+
+const twoServers = {
+  units: [
+    { unitId: "cfd-01", classKey: "simulation-server", label: "CFD server 1" },
+    { unitId: "cfd-02", classKey: "simulation-server", label: "CFD server 2" },
+  ],
+};
+
+test("a work item that names a unit runs on that unit, and waits for it when it is busy", async (t) => {
+  const fixture = await setup(t, twoServers);
+  // By id, by label, and by machine type + number: all must use cfd-02, one after another.
+  const results = await Promise.all([
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-3" }),
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-5" }),
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-6" }),
+  ]);
+  for (const result of results) {
+    assert.equal(result.states.at(-1), "COMPLETED");
+    assert.ok(result.texts.includes("Running on **CFD server 2** (cfd-02)."), result.texts.join(" | "));
+  }
+  assert.ok(results.some((result) => result.texts.some((text) => text.includes("CFD server 2 is busy"))), "one waited for cfd-02");
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "SIM-3")[0] ?? "", /Asked for CFD server 2 \(cfd-02\)/);
+});
+
+test("a job waiting for one unit does not hold up jobs any unit can take", async (t) => {
+  const fixture = await setup(t, twoServers);
+  const first = send(fixture, { classKey: "simulation-server", issueKey: "SIM-3" }); // takes cfd-02
+  await waitFor(() => fixture.legion.store.units(TENANT, "simulation-server").some((unit) => unit.state === "busy"));
+  const [, , pooled] = await Promise.all([
+    first,
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-5" }), // waits for cfd-02
+    send(fixture, { classKey: "simulation-server", issueKey: "SIM-4" }), // any unit: cfd-01 is free
+  ]);
+  assert.ok(pooled.texts.includes("Running on **CFD server 1** (cfd-01)."), pooled.texts.join(" | "));
+  assert.ok(!pooled.texts.some((text) => text.includes("queue")), "the pooled job was not queued");
+});
+
+test("asking for a unit that is out of service says so instead of using another", async (t) => {
+  const fixture = await setup(t, twoServers);
+  fixture.legion.store.setUnitState(TENANT, "cfd-02", "out-of-service", "Disk full");
+  const result = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-3" });
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.ok(result.texts.some((text) => /CFD server 2 was asked for, but it is out of service \(Disk full\)/.test(text)), result.texts.join(" | "));
+});
+
+test("the Dispatcher can ask for a specific unit, and an unknown unit is refused before assigning", async (t) => {
+  const fixture = await setup(t, twoServers);
+  const announce = (unit: string) =>
+    fetch(`${fixture.baseUrl}/forge/agent-assignment`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-test-user": "user-1" },
+      body: JSON.stringify({ issueKey: "SIM-4", agentName: "Legion Dispatcher", classKey: "simulation-server", unit }),
+    });
+  const unknown = await announce("cfd-09");
+  assert.equal(unknown.status, 422);
+  assert.match(((await unknown.json()) as { error: string }).error, /no Simulation Server called "cfd-09".*CFD server 1 \(cfd-01\)/);
+  assert.equal((await announce("simulation server 2")).status, 204);
+  const result = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-4", user: "user-1" });
+  assert.ok(result.texts.includes("Running on **CFD server 2** (cfd-02)."), result.texts.join(" | "));
+});
+
+test("with no machine connected the requester is told plainly", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const result = await send(fixture, { issueKey: "PLAT-12" });
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.ok(result.texts.some((text) => text.includes("No Test Rig is connected")), result.texts.join(" | "));
+});
+
+test("a bridge with an unknown pairing token is rejected", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const rogue = new Bridge({ cloudUrl: fixture.baseUrl, token: "lb_wrong", units: [{ unitId: "x", classKey: "test-rig", label: "X", adapter: "sim" }] });
+  const state = await new Promise<string>((resolve) => {
+    (rogue as unknown as { onState: (state: string, detail?: string) => void }).onState = (value, detail) => resolve(`${value}:${detail}`);
+    rogue.start();
+  });
+  rogue.stop();
+  assert.equal(state, "rejected:unknown pairing token");
+  assert.equal(fixture.legion.store.unit(TENANT, "x"), undefined);
+});
+
+test("admins can pair a bridge and see machines from the admin endpoints", async (t) => {
+  const fixture = await setup(t);
+  const pair = await fetch(`${fixture.baseUrl}/forge/admin/pair-bridge`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ label: "Lab PC" }),
+  });
+  const { token } = (await pair.json()) as { token: string };
+  assert.match(token, /^lb_/);
+  assert.equal(fixture.legion.store.bridgeTenant(token), TENANT);
+  const overview = (await (
+    await fetch(`${fixture.baseUrl}/forge/admin/overview`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+  ).json()) as { classes: { key: string; units: { unitId: string; state: string }[] }[] };
+  const rig = overview.classes.find((entry) => entry.key === "test-rig");
+  assert.deepEqual(rig?.units.map((unit) => [unit.unitId, unit.state]), [["rig-01", "ready"]]);
+});
+
+const assigned = (fixture: Fixture, body: Record<string, unknown>) =>
+  fetch(`${fixture.baseUrl}/forge/assigned`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ classKey: "test-rig", agentAccountId: "agent-test-rig", ...body }),
+  });
+const AUTOMATION = { actorAccountId: "automation-bot", actorType: "app", actorName: "Automation for Jira" };
+
+test("an automation rule assigns the machine: Legion starts the run Jira did not start", async (t) => {
+  const fixture = await setup(t);
+  const response = await assigned(fixture, { issueKey: "AUTO-1", ...AUTOMATION });
+  assert.equal(response.status, 202);
+  await fixture.legion.watcher.settled();
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "AUTO-1", "1970")[0]?.outcome === "completed");
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "AUTO-1");
+  assert.match(record ?? "", /Automation for Jira \(automation rule\)/);
+  assert.match(record ?? "", /assignment picked up by Legion/);
+  assert.ok(fixture.jira.calls.some((call) => call.method === "POST" && call.path === "/rest/api/3/issue/AUTO-1/attachments"));
+});
+
+test("when Jira already started the run, the assignment notice does not start a second one", async (t) => {
+  const fixture = await setup(t);
+  await assigned(fixture, { issueKey: "PLAT-20", actorAccountId: "user-1", actorType: "atlassian", actorName: "Pat" });
+  const result = await send(fixture, { issueKey: "PLAT-20" });
+  assert.equal(result.states.at(-1), "COMPLETED");
+  await fixture.legion.watcher.settled();
+  await fixture.legion.jobs.settled();
+  assert.equal(fixture.legion.store.runsForIssueSince(TENANT, "PLAT-20", "1970").length, 1);
+});
+
+test("on runs Legion started, the machine asks in a comment and a comment answers it", async (t) => {
+  const fixture = await setup(t);
+  await assigned(fixture, { issueKey: "PLAT-2", ...AUTOMATION });
+  await fixture.legion.watcher.settled();
+  await waitFor(() => fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2")?.waiting === true);
+  await waitFor(() => comments(fixture, "PLAT-2").some((body) => body.includes("needs input")));
+  const question = comments(fixture, "PLAT-2").find((body) => body.includes("needs input")) ?? "";
+  assert.match(question, /use: A \(fast\) or B \(thorough\)/, "markdown is stripped from comment questions");
+  const reply = await fetch(`${fixture.baseUrl}/forge/comment`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ issueKey: "PLAT-2", authorAccountId: "user-1", text: "B" }),
+  });
+  assert.deepEqual(await reply.json(), { result: "answered" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-2", "1970")[0]?.outcome === "completed");
+  await fixture.legion.jobs.settled();
+  assert.ok(comments(fixture, "PLAT-2").some((body) => body.includes("setting B")));
+});
+
+test("a refused automation assignment is unassigned, not left on the machine", async (t) => {
+  const fixture = await setup(t);
+  fixture.legion.store.setOperators(TENANT, "test-rig", ["operator-9"]);
+  await assigned(fixture, { issueKey: "PLAT-21", ...AUTOMATION });
+  await fixture.legion.watcher.settled();
+  await fixture.legion.jobs.settled();
+  const handBack = fixture.jira.calls.find((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-21/assignee");
+  assert.deepEqual(handBack?.body, { accountId: null });
+  assert.match(comments(fixture, "PLAT-21")[0] ?? "", /Not run/);
+});
+
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > until) throw new Error("timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

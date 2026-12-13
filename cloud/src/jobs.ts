@@ -1,0 +1,569 @@
+// The job engine: turns "this work item was assigned to <machine class>" into a
+// run on one concrete unit, and handles everything after that:
+// - permission gate (only listed operators, if the class has a list);
+// - pool: pick a free, in-service, online unit; queue when all are busy;
+// - relay progress / questions / results between the machine and the ticket;
+// - on a machine fault: take the unit out of service, raise a repair ticket that
+//   blocks the request, and list recent results from that unit to double-check;
+// - back in service only after the unit's self-check passes.
+// It knows nothing about A2A; the executor adapts JobUpdates to A2A events.
+
+import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
+import type { JiraClient } from "./jira.ts";
+import { repairDescription, runRecord } from "./record.ts";
+import type { Run, Store, StoredUnit } from "./store.ts";
+
+export interface BridgeLink {
+  isOnline(tenantId: string, unitId: string): boolean;
+  send(tenantId: string, unitId: string, message: CloudMessage): boolean;
+}
+
+export type JobUpdate =
+  | { kind: "queued"; position: number; busy: number; unit?: string }
+  | { kind: "assigned"; unit: StoredUnit }
+  | Exclude<JobEvent, { kind: "fault" }>
+  | { kind: "fault"; reason: string; repairIssueKey: string | null }
+  | { kind: "unavailable"; message: string }
+  | { kind: "canceled" };
+
+export type JobSink = (update: JobUpdate) => void;
+
+export type StartInput = {
+  tenantId: string;
+  taskId: string;
+  classKey: string;
+  request: JobRequest;
+  requestedBy: string | null;
+  viaAgent: string | null;
+  invocationType: string | null;
+  /** Set when an automation rule or another app assigned it (not a person). */
+  requesterKind?: "automation" | "app" | null;
+  requesterName?: string | null;
+  /** A specific unit the requester asked for (else Legion reads one from the work item, or uses any free unit). */
+  unitId?: string | null;
+  /** True when Legion started the run itself: questions go out as comments. */
+  answerByComment?: boolean;
+  jira?: JiraClient;
+  sink: JobSink;
+};
+
+export type StartResult =
+  | { ok: true; runId: string }
+  | { ok: false; reason: "not-permitted" | "unavailable"; message: string; runId: string };
+
+type Job = {
+  runId: string;
+  tenantId: string;
+  classKey: string;
+  request: JobRequest;
+  sink: JobSink;
+  jira?: JiraClient;
+  unitId?: string;
+  /** Only this unit may run the job (the requester asked for it). */
+  wantUnitId?: string;
+  waiting: boolean;
+  question?: string;
+  answerByComment: boolean;
+};
+
+type Logger = { warn(object: unknown, message: string): void };
+
+export type JobManagerOptions = {
+  store: Store;
+  link: BridgeLink;
+  classNames: Record<string, string>;
+  now?: () => Date;
+  newId?: () => string;
+  log?: Logger;
+  selfCheckTimeoutMs?: number;
+};
+
+export class JobManager {
+  private store: Store;
+  private link: BridgeLink;
+  private classNames: Record<string, string>;
+  private now: () => Date;
+  private newId: () => string;
+  private log: Logger;
+  private selfCheckTimeoutMs: number;
+  private jobs = new Map<string, Job>();
+  private queues = new Map<string, Job[]>();
+  private selfChecks = new Map<string, (result: { passed: boolean; detail: string }) => void>();
+  /** Pending Jira writes, so tests (and shutdown) can wait for them. */
+  private pending = new Set<Promise<unknown>>();
+
+  constructor(options: JobManagerOptions) {
+    this.store = options.store;
+    this.link = options.link;
+    this.classNames = options.classNames;
+    this.now = options.now ?? (() => new Date());
+    this.newId = options.newId ?? (() => crypto.randomUUID());
+    this.log = options.log ?? { warn: () => {} };
+    this.selfCheckTimeoutMs = options.selfCheckTimeoutMs ?? 60_000;
+  }
+
+  className(classKey: string): string {
+    return this.classNames[classKey] ?? classKey;
+  }
+
+  async settled(): Promise<void> {
+    while (this.pending.size) await Promise.allSettled([...this.pending]);
+  }
+
+  private background(promise: Promise<unknown>, what: string): void {
+    const tracked = promise.catch((error) => this.log.warn({ error: String(error) }, `[jobs] ${what} failed`));
+    this.pending.add(tracked);
+    void tracked.finally(() => this.pending.delete(tracked));
+  }
+
+  private event(runId: string, kind: string, text: string): void {
+    this.store.addRunEvent({ runId, at: this.now().toISOString(), kind, text });
+  }
+
+  // --- start ---------------------------------------------------------------
+  async start(input: StartInput): Promise<StartResult> {
+    const runId = this.newId();
+    const run: Run = {
+      id: runId,
+      tenantId: input.tenantId,
+      taskId: input.taskId,
+      issueKey: input.request.issueKey,
+      classKey: input.classKey,
+      unitId: null,
+      requestedBy: input.requestedBy,
+      viaAgent: input.viaAgent,
+      invocationType: input.invocationType,
+      startedAt: this.now().toISOString(),
+      endedAt: null,
+      outcome: "running",
+      summary: null,
+      repairIssueKey: null,
+      requesterKind: input.requesterKind ?? null,
+      requesterName: input.requesterName ?? null,
+    };
+    this.store.createRun(run);
+    this.event(runId, "requested", `Requested: ${input.request.summary}`);
+
+    const operators = this.store.operators(input.tenantId, input.classKey);
+    if (operators.length && (!input.requestedBy || !operators.includes(input.requestedBy))) {
+      const message = `Only listed operators can run the ${this.className(input.classKey)}. Ask an operator to assign it, or ask an admin to add you.`;
+      this.handBack(runId, input);
+      this.finishRun(runId, "rejected", message, input.jira);
+      return { ok: false, reason: "not-permitted", message, runId };
+    }
+
+    const units = this.store.units(input.tenantId, input.classKey);
+    const wanted = input.unitId
+      ? units.find((unit) => unit.unitId === input.unitId)
+      : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
+    if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
+
+    const job: Job = {
+      runId,
+      tenantId: input.tenantId,
+      classKey: input.classKey,
+      request: input.request,
+      sink: input.sink,
+      jira: input.jira,
+      wantUnitId: wanted?.unitId,
+      waiting: false,
+      answerByComment: input.answerByComment === true,
+    };
+    this.jobs.set(runId, job);
+    if (this.dispatchToFreeUnit(job)) return { ok: true, runId };
+
+    const inService = this.eligible(job, units).filter(
+      (unit) => unit.state !== "out-of-service" && this.link.isOnline(input.tenantId, unit.unitId),
+    );
+    if (inService.length) {
+      const queue = this.queue(job.tenantId, job.classKey);
+      queue.push(job);
+      this.event(
+        runId,
+        "queued",
+        wanted ? `Queued: waiting for ${wanted.label}, position ${queue.length}` : `Queued: all ${inService.length} busy, position ${queue.length}`,
+      );
+      input.sink({ kind: "queued", position: queue.length, busy: inService.length, unit: wanted?.label });
+      return { ok: true, runId };
+    }
+
+    this.jobs.delete(runId);
+    const message = this.unavailableMessage(input.tenantId, input.classKey, this.eligible(job, units), wanted);
+    this.finishRun(runId, "failed", message, input.jira);
+    return { ok: false, reason: "unavailable", message, runId };
+  }
+
+  /**
+   * A refused work item must not sit on the machine as if it were queued: give it
+   * back to the person who assigned it, or unassign it if a rule or app did.
+   */
+  private handBack(runId: string, input: StartInput): void {
+    if (!input.jira) return;
+    const person = input.requesterKind ? null : input.requestedBy;
+    this.event(
+      runId,
+      "handback",
+      person ? "Handed the work item back to the person who assigned it." : "Unassigned the work item so it doesn't wait on the machine.",
+    );
+    this.background(input.jira.assign(input.request.issueKey, person), "hand back");
+  }
+
+  /** The live (running, queued or waiting) run for a work item, if any. */
+  activeRunForIssue(tenantId: string, issueKey: string): { runId: string; waiting: boolean; question?: string } | undefined {
+    for (const job of this.jobs.values())
+      if (job.tenantId === tenantId && job.request.issueKey === issueKey)
+        return { runId: job.runId, waiting: job.waiting, question: job.question };
+    return undefined;
+  }
+
+  /**
+   * A comment on the work item answers the machine's question, for runs Legion
+   * started itself (Jira's agent panel isn't there for those).
+   */
+  answerFromComment(tenantId: string, issueKey: string, authorAccountId: string, text: string): "answered" | "not-waiting" | "not-permitted" {
+    const job = [...this.jobs.values()].find(
+      (candidate) => candidate.tenantId === tenantId && candidate.request.issueKey === issueKey && candidate.answerByComment && candidate.waiting,
+    );
+    if (!job) return "not-waiting";
+    const operators = this.store.operators(tenantId, job.classKey);
+    if (operators.length && !operators.includes(authorAccountId)) return "not-permitted";
+    return this.answer(job.runId, text) ? "answered" : "not-waiting";
+  }
+
+  /** The units a job may run on: the one it asked for, or the whole pool. */
+  private eligible(job: Job, units: StoredUnit[]): StoredUnit[] {
+    return job.wantUnitId ? units.filter((unit) => unit.unitId === job.wantUnitId) : units;
+  }
+
+  private unavailableMessage(tenantId: string, classKey: string, units: StoredUnit[], wanted?: StoredUnit): string {
+    const name = this.className(classKey);
+    if (wanted) {
+      const why = wanted.state === "out-of-service" ? `out of service (${wanted.reason ?? "fault"})` : "offline";
+      return `${wanted.label} was asked for, but it is ${why}. Remove "${wanted.unitId}" from the work item to use any free ${name}.`;
+    }
+    if (!units.length) return `No ${name} is connected to ${"this site"} yet.`;
+    const parts = units.map((unit) =>
+      unit.state === "out-of-service"
+        ? `${unit.label}: out of service (${unit.reason ?? "fault"})`
+        : `${unit.label}: offline`,
+    );
+    return `No ${name} is available right now. ${parts.join("; ")}.`;
+  }
+
+  private queue(tenantId: string, classKey: string): Job[] {
+    const key = `${tenantId}|${classKey}`;
+    let queue = this.queues.get(key);
+    if (!queue) this.queues.set(key, (queue = []));
+    return queue;
+  }
+
+  private dispatchToFreeUnit(job: Job): boolean {
+    const candidates = this.eligible(job, this.store.units(job.tenantId, job.classKey)).filter(
+      (unit) => unit.state === "ready" && this.link.isOnline(job.tenantId, unit.unitId),
+    );
+    for (const unit of candidates) {
+      const sent = this.link.send(job.tenantId, unit.unitId, {
+        type: "job-start",
+        jobId: job.runId,
+        unitId: unit.unitId,
+        request: job.request,
+      });
+      if (!sent) continue;
+      this.store.setUnitState(job.tenantId, unit.unitId, "busy");
+      job.unitId = unit.unitId;
+      this.store.updateRun(job.runId, { unitId: unit.unitId });
+      this.event(job.runId, "assigned", `Picked ${unit.label} (${unit.unitId})`);
+      job.sink({ kind: "assigned", unit: { ...unit, state: "busy" } });
+      return true;
+    }
+    return false;
+  }
+
+  /** Starts queued jobs on any unit that became free. */
+  pump(tenantId: string, classKey?: string): void {
+    for (const [key, queue] of this.queues) {
+      const [queueTenant, queueClass] = key.split("|");
+      if (queueTenant !== tenantId || (classKey && queueClass !== classKey)) continue;
+      // First come, first served among jobs that can run now: a job waiting for one
+      // particular unit doesn't hold up jobs that any free unit can take.
+      for (let index = 0; index < queue.length; ) {
+        const next = queue[index];
+        if (next && this.dispatchToFreeUnit(next)) queue.splice(index, 1);
+        else index++;
+      }
+      const units = this.store.units(tenantId, queueClass);
+      for (const job of [...queue]) {
+        const eligible = this.eligible(job, units);
+        const inService = eligible.filter((unit) => unit.state !== "out-of-service" && this.link.isOnline(tenantId, unit.unitId));
+        if (inService.length) continue;
+        queue.splice(queue.indexOf(job), 1);
+        const wanted = job.wantUnitId ? eligible[0] : undefined;
+        const message = this.unavailableMessage(tenantId, job.classKey, eligible, wanted);
+        this.jobs.delete(job.runId);
+        this.finishRun(job.runId, "failed", message, job.jira);
+        job.sink({ kind: "unavailable", message });
+      }
+    }
+  }
+
+  // --- events from the machine ----------------------------------------------
+  onJobEvent(tenantId: string, jobId: string, event: JobEvent): void {
+    const job = this.jobs.get(jobId);
+    if (!job || job.tenantId !== tenantId) return;
+    switch (event.kind) {
+      case "progress":
+        this.event(job.runId, "progress", event.text);
+        job.sink(event);
+        return;
+      case "ask":
+        job.waiting = true;
+        job.question = event.question;
+        this.store.updateRun(job.runId, { outcome: "waiting-for-input" });
+        this.event(job.runId, "ask", `Asked: ${event.question}`);
+        job.sink(event);
+        return;
+      case "artifact":
+        this.event(job.runId, "artifact", `Result: ${event.name}`);
+        // Every result file lands on the work item, text or binary.
+        if ((event.base64 || event.text !== undefined) && job.jira) {
+          const jira = job.jira;
+          const data = event.base64
+            ? Uint8Array.from(Buffer.from(event.base64, "base64"))
+            : new TextEncoder().encode(event.text ?? "");
+          this.background(jira.attach(job.request.issueKey, event.name, event.mediaType, data), "attachment");
+        }
+        job.sink(event);
+        return;
+      case "done":
+        this.completeJob(job, event.summary);
+        return;
+      case "failed":
+        this.failJob(job, event.reason, event.detail);
+        return;
+      case "fault":
+        this.faultJob(job, event.reason, event.detail);
+        return;
+    }
+  }
+
+  /** The job could not be done, but the machine is fine: it stays in service. */
+  private failJob(job: Job, reason: string, detail?: string): void {
+    this.jobs.delete(job.runId);
+    this.event(job.runId, "failed", `Failed: ${reason}`);
+    if (detail) this.event(job.runId, "detail", detail);
+    if (job.unitId) this.store.setUnitState(job.tenantId, job.unitId, "ready");
+    this.finishRun(job.runId, "failed", reason, job.jira);
+    job.sink({ kind: "failed", reason, detail });
+    this.pump(job.tenantId, job.classKey);
+  }
+
+  private completeJob(job: Job, summary: string): void {
+    this.jobs.delete(job.runId);
+    this.event(job.runId, "done", summary);
+    if (job.unitId) this.store.setUnitState(job.tenantId, job.unitId, "ready");
+    this.finishRun(job.runId, "completed", summary, job.jira);
+    job.sink({ kind: "done", summary });
+    this.pump(job.tenantId, job.classKey);
+  }
+
+  private faultJob(job: Job, reason: string, detail?: string): void {
+    this.jobs.delete(job.runId);
+    this.event(job.runId, "fault", `Fault: ${reason}`);
+    const unitId = job.unitId;
+    if (unitId) this.store.setUnitState(job.tenantId, unitId, "out-of-service", reason);
+    const finish = async () => {
+      let repairIssueKey: string | null = null;
+      const unit = unitId ? this.store.unit(job.tenantId, unitId) : undefined;
+      if (job.jira && unit) {
+        try {
+          repairIssueKey = await this.raiseRepair(job, unit, reason, detail);
+        } catch (error) {
+          this.log.warn({ error: String(error) }, "[jobs] repair ticket failed");
+        }
+      }
+      if (repairIssueKey) this.store.updateRun(job.runId, { repairIssueKey });
+      this.finishRun(job.runId, "failed", reason, job.jira);
+      job.sink({ kind: "fault", reason, repairIssueKey });
+      this.pump(job.tenantId, job.classKey);
+    };
+    this.background(finish(), "fault handling");
+  }
+
+  private async raiseRepair(job: Job, unit: StoredUnit, reason: string, detail?: string): Promise<string> {
+    const jira = job.jira as JiraClient;
+    const run = this.store.run(job.runId) as Run;
+    const tenant = this.store.tenant(job.tenantId);
+    const projectKey = tenant?.repairProjectKey ?? job.request.issueKey.split("-")[0] ?? "";
+    const key = await jira.createIssue({
+      projectKey,
+      summary: `Repair: ${unit.label} (${unit.unitId}) — ${reason}`,
+      description: repairDescription({
+        unit,
+        className: this.className(unit.classKey),
+        run,
+        reason,
+        detail,
+        recentRuns: this.store.runsForUnit(job.tenantId, unit.unitId, 10),
+      }),
+      labels: ["legion-repair", `legion-unit-${unit.unitId}`],
+    });
+    this.event(job.runId, "repair", `Repair ticket ${key} raised; ${unit.label} out of service`);
+    try {
+      await jira.linkBlocks(key, job.request.issueKey);
+    } catch (error) {
+      this.log.warn({ error: String(error) }, "[jobs] could not link repair ticket");
+    }
+    return key;
+  }
+
+  private finishRun(runId: string, outcome: Run["outcome"], summary: string, jira?: JiraClient): void {
+    this.store.updateRun(runId, { outcome, summary, endedAt: this.now().toISOString() });
+    if (!jira) return;
+    const run = this.store.run(runId) as Run;
+    const unit = run.unitId ? this.store.unit(run.tenantId, run.unitId) : undefined;
+    const record = runRecord({
+      run,
+      unit,
+      className: this.className(run.classKey),
+      events: this.store.runEvents(runId),
+    });
+    this.background(jira.addComment(run.issueKey, record), "run record");
+  }
+
+  // --- answers, cancel, disconnects -------------------------------------------
+  answer(runId: string, text: string): boolean {
+    const job = this.jobs.get(runId);
+    if (!job || !job.waiting || !job.unitId) return false;
+    job.waiting = false;
+    job.question = undefined;
+    this.store.updateRun(runId, { outcome: "running" });
+    this.event(runId, "answer", `Answer: ${text}`);
+    return this.link.send(job.tenantId, job.unitId, { type: "job-answer", jobId: runId, text });
+  }
+
+  /** Re-attaches a new sink to a live job (e.g. when Jira resumes a task). */
+  rebind(runId: string, sink: JobSink, options: { taskId?: string } = {}): boolean {
+    const job = this.jobs.get(runId);
+    if (!job) return false;
+    job.sink = sink;
+    if (options.taskId) {
+      // Jira's agent session took over a run Legion started: answers come from there now.
+      job.answerByComment = false;
+      this.store.updateRun(runId, { taskId: options.taskId });
+    }
+    return true;
+  }
+
+  isWaiting(runId: string): boolean {
+    return this.jobs.get(runId)?.waiting === true;
+  }
+
+  cancel(runId: string): void {
+    const job = this.jobs.get(runId);
+    if (!job) return;
+    this.jobs.delete(runId);
+    for (const queue of this.queues.values()) {
+      const index = queue.indexOf(job);
+      if (index >= 0) queue.splice(index, 1);
+    }
+    if (job.unitId) {
+      this.link.send(job.tenantId, job.unitId, { type: "job-cancel", jobId: runId });
+      this.store.setUnitState(job.tenantId, job.unitId, "ready");
+    }
+    this.event(runId, "canceled", "Canceled from Jira");
+    this.finishRun(runId, "canceled", "Canceled from Jira", job.jira);
+    job.sink({ kind: "canceled" });
+    this.pump(job.tenantId, job.classKey);
+  }
+
+  onBridgeDisconnected(tenantId: string, unitIds: string[]): void {
+    for (const job of [...this.jobs.values()]) {
+      if (job.tenantId !== tenantId || !job.unitId || !unitIds.includes(job.unitId)) continue;
+      this.jobs.delete(job.runId);
+      const message = `Lost the connection to ${job.unitId} mid-run. The machine itself was not marked faulty.`;
+      this.event(job.runId, "fault", message);
+      this.store.setUnitState(tenantId, job.unitId, "ready");
+      this.finishRun(job.runId, "failed", message, job.jira);
+      job.sink({ kind: "unavailable", message });
+    }
+    this.pump(tenantId);
+  }
+
+  // --- back in service --------------------------------------------------------
+  /** Asks the unit to run its self-check; returns it to the pool only if it passes. */
+  async requestSelfCheck(
+    tenantId: string,
+    unitId: string,
+    options: { jira?: JiraClient; repairIssueKey?: string } = {},
+  ): Promise<{ passed: boolean; detail: string }> {
+    const key = `${tenantId}|${unitId}`;
+    const result = await new Promise<{ passed: boolean; detail: string }>((resolve) => {
+      if (!this.link.send(tenantId, unitId, { type: "run-self-check", unitId })) {
+        resolve({ passed: false, detail: "The machine's bridge is offline." });
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.selfChecks.delete(key);
+        resolve({ passed: false, detail: "Self-check timed out." });
+      }, this.selfCheckTimeoutMs);
+      this.selfChecks.set(key, (value) => {
+        clearTimeout(timer);
+        this.selfChecks.delete(key);
+        resolve(value);
+      });
+    });
+    const unit = this.store.unit(tenantId, unitId);
+    if (result.passed) {
+      this.store.setUnitState(tenantId, unitId, "ready");
+      this.pump(tenantId, unit?.classKey);
+    }
+    if (options.jira && options.repairIssueKey) {
+      const verdict = result.passed
+        ? `✅ Self-check passed: ${result.detail}. ${unit?.label ?? unitId} is back in service.`
+        : `❌ Self-check failed: ${result.detail}. ${unit?.label ?? unitId} stays out of service.`;
+      this.background(
+        options.jira.addComment(options.repairIssueKey, {
+          type: "doc",
+          version: 1,
+          content: [{ type: "paragraph", content: [{ type: "text", text: verdict }] }],
+        }),
+        "self-check comment",
+      );
+    }
+    return result;
+  }
+
+  onSelfCheckResult(tenantId: string, unitId: string, passed: boolean, detail: string): void {
+    this.selfChecks.get(`${tenantId}|${unitId}`)?.({ passed, detail });
+  }
+}
+
+const boundary = (text: string) =>
+  new RegExp(`(^|[^a-z0-9])${text.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9])`);
+
+/**
+ * What people call a unit: its id ("cfd-02"), its label ("CFD Server 2"), and
+ * the machine type plus its number ("Simulation Server 2").
+ */
+function namesOf(unit: { unitId: string; label: string }, className?: string): string[] {
+  const names = [unit.unitId, unit.label];
+  const number = /(\d+)\s*$/.exec(unit.label)?.[1] ?? /(\d+)\s*$/.exec(unit.unitId)?.[1];
+  if (className && number) names.push(`${className} ${Number(number)}`, `${className} ${number}`);
+  return names.map((name) => name.toLowerCase());
+}
+
+/** A unit by any of its names, case-insensitive. */
+export function findUnit<T extends { unitId: string; label: string }>(units: T[], name: string, className?: string): T | undefined {
+  const wanted = name.trim().toLowerCase().replace(/\s+/g, " ");
+  return units.find((unit) => namesOf(unit, className).includes(wanted));
+}
+
+/**
+ * The unit a work item names ("run on cfd-02", "use Simulation Server 2"), if it
+ * names exactly one; otherwise any free unit of the class will do.
+ */
+export function unitNamedIn<T extends { unitId: string; label: string }>(units: T[], text: string, className?: string): T | undefined {
+  const haystack = text.toLowerCase().replace(/\s+/g, " ");
+  const named = units.filter((unit) => namesOf(unit, className).some((name) => boundary(name).test(haystack)));
+  return named.length === 1 ? named[0] : undefined;
+}

@@ -1,0 +1,374 @@
+// Legion Cloud HTTP surface.
+// - POST /a2a/:classKey   Jira's A2A JSON-RPC for one machine class (FIT-verified)
+// - POST /forge/agent-assignment  the Forge app announces "an AI agent is assigning
+//   <issue> on behalf of <approver>" just before it sets the assignee (FIT-verified)
+// - POST /forge/self-check        run a unit's self-check (FIT-verified)
+// - POST /forge/assigned          a work item was assigned to a machine (Forge trigger);
+//   Legion starts the run if Jira does not (automation rules, other apps)
+// - POST /forge/comment           a person commented; may answer a machine's question
+// - POST /forge/refresh         hourly + install/upgrade: brings a fresh app token
+// - GET  /healthz
+// - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
+
+import type { AgentCard } from "@a2a-js/sdk";
+import { DefaultRequestHandler, InMemoryTaskStore } from "@a2a-js/sdk/server";
+import { jsonRpcHandler } from "@a2a-js/sdk/server/express";
+import { ATLASSIAN_FORGE_JWKS_URL } from "@forge-ahead/remote";
+import {
+  type ForgeRemoteRequest,
+  forgeRemoteAuthMiddleware,
+  forgeRemoteServerCallContextBuilder,
+  forgeRemoteUserBuilder,
+} from "@forge-ahead/remote/express";
+import { randomBytes } from "node:crypto";
+import express, { type Express } from "express";
+import { createMachineExecutor, credentials } from "./executor.ts";
+import { JiraClient } from "./jira.ts";
+import { findUnit, type JobManager } from "./jobs.ts";
+import { PRODUCT_NAME } from "./record.ts";
+import type { Store } from "./store.ts";
+import { AppTokens } from "./tokens.ts";
+import type { AssignmentWatcher } from "./watcher.ts";
+
+/** Machine classes = one rovo:agentConnector agent each (manifest names must match). */
+export const MACHINE_CLASSES: Record<string, string> = {
+  "test-rig": "Test Rig",
+  "simulation-server": "Simulation Server",
+};
+
+const agentCard = (name: string): AgentCard =>
+  ({
+    name,
+    description: `${PRODUCT_NAME} machine: ${name}`,
+    supportedInterfaces: [{ protocolBinding: "JSONRPC", protocolVersion: "1.0", tenant: "", url: "https://example.invalid/a2a" }],
+    provider: undefined,
+    version: "1.0.0",
+    capabilities: { extensions: [], streaming: true },
+    securitySchemes: {},
+    securityRequirements: [],
+    defaultInputModes: ["text/plain"],
+    defaultOutputModes: ["text/markdown"],
+    skills: [],
+    signatures: [],
+  }) as unknown as AgentCard;
+
+/**
+ * Short-lived notes from the Forge app: "agent X is assigning issue K for user U"
+ * (optionally "on unit N", when the person asked for a specific machine).
+ */
+export type AgentNote = { agentName: string; unitId?: string };
+export class AgentAssignments {
+  private notes = new Map<string, AgentNote & { approver: string; expires: number }>();
+  private ttlMs: number;
+  constructor(ttlMs = 5 * 60_000) {
+    this.ttlMs = ttlMs;
+  }
+  announce(tenantId: string, issueKey: string, note: AgentNote, approver: string, now = Date.now()): void {
+    this.notes.set(`${tenantId}|${issueKey}`, { ...note, approver, expires: now + this.ttlMs });
+  }
+  /** Consumes the note if it matches the human behind the invocation. */
+  take(tenantId: string, issueKey: string, approver: string | undefined, now = Date.now()): AgentNote | undefined {
+    const key = `${tenantId}|${issueKey}`;
+    const note = this.notes.get(key);
+    if (!note || note.expires < now) return undefined;
+    if (approver && note.approver !== approver) return undefined;
+    this.notes.delete(key);
+    return { agentName: note.agentName, unitId: note.unitId };
+  }
+}
+
+export type ServerOptions = {
+  appId: string;
+  store: Store;
+  jobs: JobManager;
+  assignments?: AgentAssignments;
+  watcher?: AssignmentWatcher;
+  jwksUrl?: string;
+  jiraFetch?: typeof fetch;
+  /** Tests can replace FIT verification. */
+  authMiddleware?: express.RequestHandler;
+  isOnline?: (tenantId: string, unitId: string) => boolean;
+  /** Newest app token per site; every authenticated Forge call refreshes it. */
+  appTokens?: AppTokens;
+  log?: { info(object: unknown, message: string): void; warn(object: unknown, message: string): void };
+};
+
+export function createServer(options: ServerOptions): Express {
+  const { store, jobs } = options;
+  const assignments = options.assignments ?? new AgentAssignments();
+  const appTokens = options.appTokens ?? new AppTokens();
+  const verify =
+    options.authMiddleware ??
+    (forgeRemoteAuthMiddleware({
+      audience: `ari:cloud:ecosystem::app/${options.appId}`,
+      issuer: "forge/invocation-token",
+      jwksUrl: options.jwksUrl ?? ATLASSIAN_FORGE_JWKS_URL,
+    }) as express.RequestHandler);
+  // Every verified Forge call brings a fresh app token: keep the newest per site.
+  const keepToken: express.RequestHandler = (request, _response, next) => {
+    const creds = credentials({
+      context: { user: { forgeRemoteContext: (request as ForgeRemoteRequest).forgeRemoteContext } },
+    });
+    if (creds.tenantId && creds.systemToken) appTokens.offer(creds.tenantId, creds.systemToken);
+    next();
+  };
+  const auth: express.RequestHandler = (request, response, next) => {
+    // A rejected Forge call would otherwise leave no trace (e.g. a trigger misconfigured).
+    response.on("finish", () => {
+      if (response.statusCode === 401 || response.statusCode === 403)
+        options.log?.warn({ path: request.path, status: response.statusCode }, "[auth] Forge call rejected");
+    });
+    verify(request, response, (error?: unknown) => (error ? next(error) : keepToken(request, response, next)));
+  };
+
+  const app = express();
+  app.get("/healthz", (_request, response) => {
+    response.status(204).end();
+  });
+
+  for (const [classKey, className] of Object.entries(MACHINE_CLASSES)) {
+    const handler = new DefaultRequestHandler(
+      agentCard(className),
+      new InMemoryTaskStore(),
+      createMachineExecutor({
+        classKey,
+        jobs,
+        store,
+        jiraFetch: options.jiraFetch,
+        appTokens,
+        viaAgentFor: (tenantId, issueKey, approver) => assignments.take(tenantId, issueKey, approver),
+      }),
+    );
+    app.use(
+      `/a2a/${classKey}`,
+      auth,
+      express.json({ limit: "2mb" }),
+      jsonRpcHandler({
+        requestHandler: handler,
+        userBuilder: forgeRemoteUserBuilder,
+        contextBuilder: forgeRemoteServerCallContextBuilder(),
+      }) as unknown as express.RequestHandler,
+    );
+  }
+
+  // Forge functions call these with invokeRemote(). The FIT proves the call comes
+  // from this app's own backend (audience = our app), so values in the body that
+  // our backend code set (e.g. the invoking user's account id) can be trusted.
+  // The FIT principal is not always set for backend-function calls.
+  const forgeCredentials = (request: express.Request) => {
+    const creds = credentials({
+      context: { user: { forgeRemoteContext: (request as ForgeRemoteRequest).forgeRemoteContext } },
+    });
+    if (creds.tenantId && !creds.apiBaseUrl) creds.apiBaseUrl = store.tenant(creds.tenantId)?.apiBaseUrl ?? undefined;
+    return creds;
+  };
+  const accountIdPattern = /^[A-Za-z0-9:_-]{1,128}$/;
+
+  app.post("/forge/agent-assignment", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as {
+      issueKey?: unknown;
+      agentName?: unknown;
+      approverAccountId?: unknown;
+      classKey?: unknown;
+      unit?: unknown;
+    };
+    const approver =
+      creds.principal ??
+      (typeof body.approverAccountId === "string" && accountIdPattern.test(body.approverAccountId) ? body.approverAccountId : undefined);
+    if (!creds.tenantId || !approver || typeof body.issueKey !== "string" || typeof body.agentName !== "string") {
+      response.status(400).json({ error: "tenant, approver, issueKey and agentName are required" });
+      return;
+    }
+    let unitId: string | undefined;
+    if (typeof body.unit === "string" && body.unit.trim()) {
+      // The person asked for a specific machine: it must exist in that class.
+      const classKey = typeof body.classKey === "string" ? body.classKey : "";
+      const units = MACHINE_CLASSES[classKey] ? store.units(creds.tenantId, classKey) : [];
+      const unit = findUnit(units, body.unit, MACHINE_CLASSES[classKey]);
+      if (!unit) {
+        const names = units.map((candidate) => `${candidate.label} (${candidate.unitId})`).join(", ");
+        response.status(422).json({
+          error: `There is no ${MACHINE_CLASSES[classKey] ?? "machine"} called "${body.unit.slice(0, 40)}".${names ? ` Units: ${names}.` : ""}`,
+        });
+        return;
+      }
+      unitId = unit.unitId;
+    }
+    assignments.announce(creds.tenantId, body.issueKey, { agentName: body.agentName.slice(0, 60), unitId }, approver);
+    response.status(204).end();
+  });
+
+  // Machine list for the Rovo agent and the work item panel (any user of the site).
+  app.post("/forge/machines", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    if (!creds.tenantId) {
+      response.status(400).json({ error: "tenant required" });
+      return;
+    }
+    const tenantId = creds.tenantId;
+    response.json({
+      classes: Object.entries(MACHINE_CLASSES).map(([key, name]) => {
+        const units = store.units(tenantId, key).map((unit) => ({
+          unitId: unit.unitId,
+          label: unit.label,
+          state: options.isOnline?.(tenantId, unit.unitId) === false ? "offline" : unit.state,
+          reason: unit.reason,
+        }));
+        return {
+          key,
+          name,
+          restricted: store.operators(tenantId, key).length > 0,
+          units,
+          free: units.filter((unit) => unit.state === "ready").length,
+        };
+      }),
+    });
+  });
+
+  app.post("/forge/self-check", auth, express.json(), async (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as { unitId?: unknown; repairIssueKey?: unknown };
+    if (!creds.tenantId || typeof body.unitId !== "string") {
+      response.status(400).json({ error: "tenant and unitId are required" });
+      return;
+    }
+    const token = creds.systemToken ? appTokens.source(creds.tenantId, creds.systemToken) : creds.userToken;
+    const jira = creds.apiBaseUrl && token ? new JiraClient(creds.apiBaseUrl, token, options.jiraFetch) : undefined;
+    const result = await jobs.requestSelfCheck(creds.tenantId, body.unitId, {
+      jira,
+      repairIssueKey: typeof body.repairIssueKey === "string" ? body.repairIssueKey : undefined,
+    });
+    response.json(result);
+  });
+
+  // Hourly scheduled trigger + install/upgrade events (manifest: legion-refresh).
+  // The call itself is the point: keepToken has stored the fresh app token.
+  app.post("/forge/refresh", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    if (creds.tenantId) {
+      if (creds.apiBaseUrl) store.upsertTenant(creds.tenantId, { apiBaseUrl: creds.apiBaseUrl });
+      options.log?.info({ tenantId: creds.tenantId, minutesLeft: appTokens.minutesLeft(creds.tenantId) }, "[tokens] refreshed");
+    }
+    response.status(200).json({});
+  });
+
+  // --- Forge triggers ---------------------------------------------------------
+  const issueKeyPattern = /^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$/;
+  const optionalText = (value: unknown, max: number) => (typeof value === "string" && value ? value.slice(0, max) : null);
+
+  app.post("/forge/assigned", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { issueKey, classKey, agentAccountId, actorAccountId } = body;
+    if (
+      !creds.tenantId ||
+      !creds.apiBaseUrl ||
+      !creds.systemToken ||
+      typeof issueKey !== "string" ||
+      !issueKeyPattern.test(issueKey) ||
+      typeof classKey !== "string" ||
+      !(classKey in MACHINE_CLASSES) ||
+      typeof agentAccountId !== "string" ||
+      !accountIdPattern.test(agentAccountId) ||
+      (actorAccountId !== undefined && actorAccountId !== null && (typeof actorAccountId !== "string" || !accountIdPattern.test(actorAccountId)))
+    ) {
+      response.status(400).json({ error: "tenant, app token, issueKey, classKey and agentAccountId are required" });
+      return;
+    }
+    store.upsertTenant(creds.tenantId, { apiBaseUrl: creds.apiBaseUrl });
+    options.watcher?.notice({
+      tenantId: creds.tenantId,
+      apiBaseUrl: creds.apiBaseUrl,
+      token: creds.systemToken,
+      issueKey,
+      classKey,
+      agentAccountId,
+      actor: {
+        accountId: (actorAccountId as string | undefined) ?? null,
+        accountType: optionalText(body.actorType, 20),
+        displayName: optionalText(body.actorName, 80),
+      },
+      assignedAt: new Date().toISOString(),
+    });
+    response.status(202).json({ watching: true });
+  });
+
+  app.post("/forge/comment", auth, express.json({ limit: "256kb" }), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { issueKey, authorAccountId, text } = body;
+    if (
+      !creds.tenantId ||
+      typeof issueKey !== "string" ||
+      !issueKeyPattern.test(issueKey) ||
+      typeof authorAccountId !== "string" ||
+      !accountIdPattern.test(authorAccountId) ||
+      typeof text !== "string"
+    ) {
+      response.status(400).json({ error: "tenant, issueKey, authorAccountId and text are required" });
+      return;
+    }
+    const result = jobs.answerFromComment(creds.tenantId, issueKey, authorAccountId, text.trim().slice(0, 4000) || "(empty reply)");
+    response.json({ result });
+  });
+
+  // --- admin (called from the Forge admin page; caller must be a Jira admin) ---
+  const requireAdmin = async (request: express.Request, response: express.Response) => {
+    const creds = forgeCredentials(request);
+    if (!creds.tenantId || !creds.apiBaseUrl || !creds.userToken) {
+      response.status(401).json({ error: "user token required" });
+      return undefined;
+    }
+    const isAdmin = await new JiraClient(creds.apiBaseUrl, creds.userToken, options.jiraFetch).isAdmin();
+    if (!isAdmin) {
+      response.status(403).json({ error: "Jira admin permission required" });
+      return undefined;
+    }
+    store.upsertTenant(creds.tenantId, { apiBaseUrl: creds.apiBaseUrl });
+    return creds.tenantId;
+  };
+
+  app.post("/forge/admin/pair-bridge", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    const label = String((request.body ?? {}).label ?? "Bridge").slice(0, 80);
+    const token = `lb_${randomBytes(24).toString("base64url")}`;
+    store.addBridge(token, tenantId, label);
+    response.json({ token, label });
+  });
+
+  app.post("/forge/admin/overview", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    response.json({
+      classes: Object.entries(MACHINE_CLASSES).map(([key, name]) => ({
+        key,
+        name,
+        operators: store.operators(tenantId, key),
+        units: store.units(tenantId, key).map((unit) => ({
+          ...unit,
+          state: options.isOnline?.(tenantId, unit.unitId) === false ? "offline" : unit.state,
+          recentRuns: store.runsForUnit(tenantId, unit.unitId, 5),
+        })),
+      })),
+      repairProjectKey: store.tenant(tenantId)?.repairProjectKey ?? null,
+    });
+  });
+
+  app.post("/forge/admin/settings", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    const body = (request.body ?? {}) as { classKey?: unknown; operators?: unknown; repairProjectKey?: unknown };
+    if (typeof body.classKey === "string" && body.classKey in MACHINE_CLASSES && Array.isArray(body.operators))
+      store.setOperators(tenantId, body.classKey, body.operators.filter((id): id is string => typeof id === "string"));
+    if (body.repairProjectKey === null || typeof body.repairProjectKey === "string")
+      store.setRepairProject(tenantId, (body.repairProjectKey as string | null) || null);
+    response.status(204).end();
+  });
+
+  app.use((_request, response) => {
+    response.status(404).end();
+  });
+  return app;
+}

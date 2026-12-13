@@ -1,0 +1,18 @@
+{
+  "name": "legion-forge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Legion Forge app: machine-class agents (rovo:agentConnector), the Dispatcher Rovo agent, and the admin page",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "lint": "forge lint"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^5.0.0",
+    "@forge/react": "^11.0.0",
+    "@forge/resolver": "^1.6.0",
+    "react": "^18.3.1"
+  }
+}

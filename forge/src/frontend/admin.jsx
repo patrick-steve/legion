@@ -1,0 +1,183 @@
+// Admin page: connect machines (pair a Bridge), see every machine's state and
+// recent runs, choose who may run each machine class, and return a repaired
+// machine to service via its self-check.
+import React, { useEffect, useState } from "react";
+import ForgeReconciler, {
+  Box,
+  Button,
+  Code,
+  DynamicTable,
+  Heading,
+  Inline,
+  Label,
+  Lozenge,
+  SectionMessage,
+  Spinner,
+  Stack,
+  Text,
+  Textfield,
+  UserPicker,
+} from "@forge/react";
+import { invoke } from "@forge/bridge";
+
+const STATE = {
+  ready: { label: "Ready", appearance: "success" },
+  busy: { label: "Busy", appearance: "inprogress" },
+  "out-of-service": { label: "Out of service", appearance: "removed" },
+  offline: { label: "Offline", appearance: "default" },
+};
+
+function App() {
+  const [overview, setOverview] = useState();
+  const [error, setError] = useState();
+  const [bridgeLabel, setBridgeLabel] = useState("");
+  const [token, setToken] = useState();
+  const [busy, setBusy] = useState(false);
+  const [checkResult, setCheckResult] = useState();
+
+  const load = () =>
+    invoke("overview")
+      .then((value) => {
+        setOverview(value);
+        setError(undefined);
+      })
+      .catch((reason) => setError(String(reason?.message ?? reason)));
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const pair = async () => {
+    setBusy(true);
+    try {
+      const result = await invoke("pairBridge", { label: bridgeLabel || "Bridge" });
+      setToken(result.token);
+    } catch (reason) {
+      setError(String(reason?.message ?? reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setOperators = async (classKey, users) => {
+    const operators = (users ?? []).map((user) => user.id);
+    await invoke("saveSettings", { classKey, operators });
+    load();
+  };
+
+  const selfCheck = async (unitId) => {
+    setCheckResult({ unitId, pending: true });
+    const result = await invoke("selfCheck", { unitId });
+    setCheckResult({ unitId, ...result });
+    load();
+  };
+
+  if (error)
+    return (
+      <SectionMessage appearance="error" title="Legion Cloud is not reachable">
+        <Text>{error}</Text>
+      </SectionMessage>
+    );
+  if (!overview) return <Spinner label="Loading machines" />;
+
+  return (
+    <Stack space="space.300">
+      <Heading as="h2">Machines</Heading>
+      <Text>
+        Each machine class is a Jira assignee. Assign a work item to it, and Legion picks a free unit, runs the job, asks
+        for input when it needs it, and writes a run record on the work item.
+      </Text>
+
+      {checkResult && !checkResult.pending && (
+        <SectionMessage appearance={checkResult.passed ? "success" : "warning"} title={`Self-check ${checkResult.unitId}`}>
+          <Text>{checkResult.detail}</Text>
+        </SectionMessage>
+      )}
+
+      {overview.classes.map((machineClass) => (
+        <Stack space="space.100" key={machineClass.key}>
+          <Heading as="h3">{machineClass.name}</Heading>
+          <DynamicTable
+            head={{
+              cells: [
+                { key: "unit", content: "Unit" },
+                { key: "state", content: "State" },
+                { key: "last", content: "Last run" },
+                { key: "action", content: "" },
+              ],
+            }}
+            rows={machineClass.units.map((unit) => {
+              const last = unit.recentRuns?.[0];
+              const state = STATE[unit.state] ?? STATE.offline;
+              return {
+                key: unit.unitId,
+                cells: [
+                  { key: "unit", content: `${unit.label} (${unit.unitId})` },
+                  {
+                    key: "state",
+                    content: (
+                      <Inline space="space.050">
+                        <Lozenge appearance={state.appearance}>{state.label}</Lozenge>
+                        {unit.reason && <Text>{unit.reason}</Text>}
+                      </Inline>
+                    ),
+                  },
+                  { key: "last", content: last ? `${last.issueKey} · ${last.outcome}` : "—" },
+                  {
+                    key: "action",
+                    content:
+                      unit.state === "out-of-service" ? (
+                        <Button
+                          isDisabled={checkResult?.pending}
+                          onClick={() => selfCheck(unit.unitId)}
+                        >
+                          Run self-check
+                        </Button>
+                      ) : (
+                        ""
+                      ),
+                  },
+                ],
+              };
+            })}
+            emptyView="No units connected yet. Pair a Bridge below."
+          />
+          <Label labelFor={`operators-${machineClass.key}`}>Who can run it (leave empty for everyone)</Label>
+          <UserPicker
+            id={`operators-${machineClass.key}`}
+            name={`operators-${machineClass.key}`}
+            isMulti
+            defaultValue={machineClass.operators}
+            onChange={(users) => setOperators(machineClass.key, users)}
+          />
+        </Stack>
+      ))}
+
+      <Heading as="h2">Connect machines</Heading>
+      <Text>
+        Run Legion Bridge on a computer next to the machines. It connects out to Legion, so no firewall changes are needed.
+        Create a pairing token and paste it into the Bridge's config.
+      </Text>
+      <Inline space="space.100" alignBlock="end">
+        <Box>
+          <Label labelFor="bridge-label">Bridge name</Label>
+          <Textfield id="bridge-label" placeholder="Lab PC" onChange={(event) => setBridgeLabel(event.target.value)} />
+        </Box>
+        <Button appearance="primary" isDisabled={busy} onClick={pair}>
+          Create pairing token
+        </Button>
+      </Inline>
+      {token && (
+        <SectionMessage appearance="information" title="Pairing token (shown once)">
+          <Code>{token}</Code>
+        </SectionMessage>
+      )}
+    </Stack>
+  );
+}
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);

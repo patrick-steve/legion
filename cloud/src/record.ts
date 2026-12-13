@@ -1,0 +1,132 @@
+// The run record Legion writes onto the work item, and the repair ticket body.
+// Wording rule (user decision, 8 Dec 2026): when an AI agent assigned the
+// machine, the record reads "Assigned by <agent> (AI agent) · approved by <person>".
+
+import type { Adf } from "./jira.ts";
+import type { Run, RunEvent, StoredUnit } from "./store.ts";
+
+export const PRODUCT_NAME = "Legion"; // the only place to rename the product
+
+const text = (value: string, marks?: unknown[]) =>
+  marks ? { type: "text", text: value, marks } : { type: "text", text: value };
+const bold = (value: string) => text(value, [{ type: "strong" }]);
+const mention = (accountId: string) => ({ type: "mention", attrs: { id: accountId } });
+const paragraph = (...content: unknown[]) => ({ type: "paragraph", content });
+const bullets = (items: unknown[][]) => ({
+  type: "bulletList",
+  content: items.map((content) => ({ type: "listItem", content: [paragraph(...content)] })),
+});
+const doc = (...content: unknown[]): Adf => ({ type: "doc", version: 1, content });
+
+const HOW: Record<string, string> = {
+  ISSUE_ASSIGNMENT: "work item assigned to the machine",
+  ISSUE_MANUAL_TRIGGER: "started from Agent sessions",
+  ISSUE_WORKFLOW_ASSIGNMENT: "workflow transition",
+  ISSUE_COMMENT_MENTION: "@mention in a comment",
+  AUTOMATION: "automation rule",
+  LEGION_TRIGGER: "assignment picked up by " + PRODUCT_NAME,
+};
+
+export function assignedByLine(run: Pick<Run, "requestedBy" | "viaAgent" | "requesterKind" | "requesterName">): unknown[] {
+  if (run.requesterKind)
+    return [
+      bold("Assigned by: "),
+      text(`${run.requesterName ?? "unknown"} (${run.requesterKind === "automation" ? "automation rule" : "app"})`),
+    ];
+  const person = run.requestedBy ? mention(run.requestedBy) : text("unknown");
+  return run.viaAgent
+    ? [bold("Assigned by: "), text(`${run.viaAgent} (AI agent) · approved by `), person]
+    : [bold("Assigned by: "), person];
+}
+
+function duration(startIso: string, endIso: string | null): string {
+  if (!endIso) return "";
+  const seconds = Math.max(0, Math.round((Date.parse(endIso) - Date.parse(startIso)) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${seconds % 60}s`;
+}
+
+const OUTCOME: Record<string, string> = {
+  completed: "✅ Completed",
+  failed: "❌ Failed",
+  rejected: "⛔ Not run",
+  canceled: "⏹ Canceled",
+  running: "⏳ Running",
+  "waiting-for-input": "❓ Waiting for input",
+};
+
+export function runRecord(input: {
+  run: Run;
+  unit: StoredUnit | undefined;
+  className: string;
+  events: RunEvent[];
+}): Adf {
+  const { run, unit, className, events } = input;
+  const machine = unit ? `${unit.label} (${unit.unitId}) · ${className}` : className;
+  const lines: unknown[][] = [
+    [bold("Machine: "), text(machine)],
+    assignedByLine(run),
+    [bold("How: "), text(HOW[run.invocationType ?? ""] ?? run.invocationType ?? "unknown")],
+    [
+      bold("Ran: "),
+      text(
+        `${run.startedAt.replace("T", " ").slice(0, 19)} UTC` +
+          (run.endedAt ? ` → ${duration(run.startedAt, run.endedAt)}` : ""),
+      ),
+    ],
+    [
+      bold("Outcome: "),
+      text(`${OUTCOME[run.outcome] ?? run.outcome}${run.summary ? ` — ${run.summary}` : ""}`),
+    ],
+  ];
+  if (run.repairIssueKey)
+    lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
+  const steps = events
+    .filter((event) => ["progress", "ask", "answer", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind))
+    .slice(-15)
+    .map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);
+  return doc(
+    paragraph(bold(`🛠️ ${PRODUCT_NAME} run record`)),
+    bullets(lines),
+    ...(steps.length ? [paragraph(bold("Steps")), bullets(steps)] : []),
+    paragraph(text(`Run ${run.id}`, [{ type: "code" }])),
+  );
+}
+
+export function repairDescription(input: {
+  unit: StoredUnit;
+  className: string;
+  run: Run;
+  reason: string;
+  detail?: string;
+  recentRuns: Run[];
+}): Adf {
+  const { unit, className, run, reason, detail, recentRuns } = input;
+  const since = recentRuns.filter((other) => other.id !== run.id && other.outcome === "completed");
+  return doc(
+    paragraph(
+      text(`${PRODUCT_NAME} took `),
+      bold(`${unit.label} (${unit.unitId})`),
+      text(` out of service after a fault during ${run.issueKey}.`),
+    ),
+    bullets([
+      [bold("Fault: "), text(reason)],
+      ...(detail ? [[bold("Detail: "), text(detail.slice(0, 2000))]] : []),
+      [bold("Machine class: "), text(className)],
+      [bold("Failed run: "), text(`${run.id} on ${run.issueKey}`)],
+    ]),
+    paragraph(bold("Recent results from this machine to double-check")),
+    since.length
+      ? bullets(since.slice(0, 10).map((other) => [text(`${other.issueKey} — ${other.startedAt.slice(0, 16).replace("T", " ")} — ${other.summary ?? ""}`)]))
+      : paragraph(text("None recorded.")),
+    paragraph(
+      bold("Back in service: "),
+      text(`when this ticket is resolved, ${PRODUCT_NAME} runs the machine's self-check first and only returns it to the pool if it passes.`),
+    ),
+  );
+}
+
+export function plain(adf: Adf): string {
+  return JSON.stringify(adf);
+}

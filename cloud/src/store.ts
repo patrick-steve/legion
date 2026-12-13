@@ -1,0 +1,387 @@
+// Persistent state for Legion Cloud, in SQLite (node:sqlite, built into Node 24).
+// One database serves every tenant; every row carries tenant_id.
+//
+// Live connection state (which bridge is online right now) is NOT here; that is
+// in-memory in bridges.ts. A unit whose bridge is offline is shown as offline.
+
+import { DatabaseSync } from "node:sqlite";
+import type { UnitInfo, UnitState } from "../../protocol/protocol.ts";
+
+export type StoredUnit = UnitInfo & {
+  tenantId: string;
+  state: Exclude<UnitState, "offline">;
+  reason: string | null;
+};
+
+export type RunOutcome =
+  | "running"
+  | "waiting-for-input"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "canceled";
+
+export type Run = {
+  id: string;
+  tenantId: string;
+  taskId: string;
+  issueKey: string;
+  classKey: string;
+  unitId: string | null;
+  requestedBy: string | null; // account id of the human behind the request
+  viaAgent: string | null; // display name of the AI agent that assigned it, if any
+  /** Who assigned it when it was not a person: an automation rule or another app. */
+  requesterKind?: "automation" | "app" | null;
+  requesterName?: string | null; // display name for automation / app requesters
+  invocationType: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  outcome: RunOutcome;
+  summary: string | null;
+  repairIssueKey: string | null;
+};
+
+export type RunEvent = { runId: string; at: string; kind: string; text: string };
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS tenants (
+  tenant_id TEXT PRIMARY KEY,
+  api_base_url TEXT,
+  repair_project_key TEXT
+);
+CREATE TABLE IF NOT EXISTS bridges (
+  token TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS units (
+  tenant_id TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  adapter TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'ready',
+  reason TEXT,
+  PRIMARY KEY (tenant_id, unit_id)
+);
+CREATE TABLE IF NOT EXISTS operators (
+  tenant_id TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, class_key, account_id)
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  issue_key TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  unit_id TEXT,
+  requested_by TEXT,
+  via_agent TEXT,
+  invocation_type TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  outcome TEXT NOT NULL,
+  summary TEXT,
+  repair_issue_key TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_by_task ON runs (tenant_id, task_id);
+CREATE INDEX IF NOT EXISTS runs_by_unit ON runs (tenant_id, unit_id, started_at);
+CREATE TABLE IF NOT EXISTS run_events (
+  run_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS run_events_by_run ON run_events (run_id, at);
+`;
+
+type Row = Record<string, unknown>;
+const str = (value: unknown): string | null =>
+  value === null || value === undefined ? null : String(value);
+
+export class Store {
+  private db: DatabaseSync;
+
+  constructor(path = ":memory:") {
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Adds columns introduced after the first deploy (SQLite has no ADD COLUMN IF NOT EXISTS). */
+  private migrate(): void {
+    const columns = new Set(
+      (this.db.prepare("PRAGMA table_info(runs)").all() as Row[]).map((row) => String(row.name)),
+    );
+    for (const [name, type] of [
+      ["requester_kind", "TEXT"],
+      ["requester_name", "TEXT"],
+    ] as const)
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
+    this.db.exec("CREATE INDEX IF NOT EXISTS runs_by_issue ON runs (tenant_id, issue_key, started_at)");
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // --- tenants -------------------------------------------------------------
+  upsertTenant(tenantId: string, fields: { apiBaseUrl?: string } = {}): void {
+    this.db
+      .prepare(
+        `INSERT INTO tenants (tenant_id, api_base_url) VALUES (?, ?)
+         ON CONFLICT(tenant_id) DO UPDATE SET
+           api_base_url = COALESCE(excluded.api_base_url, tenants.api_base_url)`,
+      )
+      .run(tenantId, fields.apiBaseUrl ?? null);
+  }
+
+  setRepairProject(tenantId: string, projectKey: string | null): void {
+    this.upsertTenant(tenantId);
+    this.db
+      .prepare("UPDATE tenants SET repair_project_key = ? WHERE tenant_id = ?")
+      .run(projectKey, tenantId);
+  }
+
+  tenant(
+    tenantId: string,
+  ): { apiBaseUrl: string | null; repairProjectKey: string | null } | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM tenants WHERE tenant_id = ?")
+      .get(tenantId) as Row | undefined;
+    return row
+      ? {
+          apiBaseUrl: str(row.api_base_url),
+          repairProjectKey: str(row.repair_project_key),
+        }
+      : undefined;
+  }
+
+  // --- bridges -------------------------------------------------------------
+  addBridge(token: string, tenantId: string, label: string, now = new Date()): void {
+    this.upsertTenant(tenantId);
+    this.db
+      .prepare(
+        "INSERT INTO bridges (token, tenant_id, label, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(token, tenantId, label, now.toISOString());
+  }
+
+  bridgeTenant(token: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT tenant_id FROM bridges WHERE token = ?")
+      .get(token) as Row | undefined;
+    return row ? String(row.tenant_id) : undefined;
+  }
+
+  // --- units ---------------------------------------------------------------
+  /** Registers units a bridge announced. Keeps the stored state of known units. */
+  registerUnits(tenantId: string, units: UnitInfo[]): void {
+    const statement = this.db.prepare(
+      `INSERT INTO units (tenant_id, unit_id, class_key, label, adapter, state)
+       VALUES (?, ?, ?, ?, ?, 'ready')
+       ON CONFLICT(tenant_id, unit_id) DO UPDATE SET
+         class_key = excluded.class_key, label = excluded.label, adapter = excluded.adapter`,
+    );
+    for (const unit of units)
+      statement.run(tenantId, unit.unitId, unit.classKey, unit.label, unit.adapter);
+  }
+
+  setUnitState(
+    tenantId: string,
+    unitId: string,
+    state: Exclude<UnitState, "offline">,
+    reason: string | null = null,
+  ): void {
+    this.db
+      .prepare("UPDATE units SET state = ?, reason = ? WHERE tenant_id = ? AND unit_id = ?")
+      .run(state, reason, tenantId, unitId);
+  }
+
+  unit(tenantId: string, unitId: string): StoredUnit | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM units WHERE tenant_id = ? AND unit_id = ?")
+      .get(tenantId, unitId) as Row | undefined;
+    return row ? toUnit(row) : undefined;
+  }
+
+  units(tenantId: string, classKey?: string): StoredUnit[] {
+    const rows = (
+      classKey
+        ? this.db
+            .prepare("SELECT * FROM units WHERE tenant_id = ? AND class_key = ? ORDER BY unit_id")
+            .all(tenantId, classKey)
+        : this.db.prepare("SELECT * FROM units WHERE tenant_id = ? ORDER BY unit_id").all(tenantId)
+    ) as Row[];
+    return rows.map(toUnit);
+  }
+
+  // --- operators (permission gate) ----------------------------------------
+  setOperators(tenantId: string, classKey: string, accountIds: string[]): void {
+    this.db
+      .prepare("DELETE FROM operators WHERE tenant_id = ? AND class_key = ?")
+      .run(tenantId, classKey);
+    const insert = this.db.prepare(
+      "INSERT OR IGNORE INTO operators (tenant_id, class_key, account_id) VALUES (?, ?, ?)",
+    );
+    for (const accountId of accountIds) insert.run(tenantId, classKey, accountId);
+  }
+
+  operators(tenantId: string, classKey: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT account_id FROM operators WHERE tenant_id = ? AND class_key = ?")
+        .all(tenantId, classKey) as Row[]
+    ).map((row) => String(row.account_id));
+  }
+
+  // --- runs ----------------------------------------------------------------
+  createRun(run: Run): void {
+    this.db
+      .prepare(
+        `INSERT INTO runs (id, tenant_id, task_id, issue_key, class_key, unit_id, requested_by,
+           via_agent, invocation_type, started_at, ended_at, outcome, summary, repair_issue_key,
+           requester_kind, requester_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        run.id,
+        run.tenantId,
+        run.taskId,
+        run.issueKey,
+        run.classKey,
+        run.unitId,
+        run.requestedBy,
+        run.viaAgent,
+        run.invocationType,
+        run.startedAt,
+        run.endedAt,
+        run.outcome,
+        run.summary,
+        run.repairIssueKey,
+        run.requesterKind ?? null,
+        run.requesterName ?? null,
+      );
+  }
+
+  updateRun(
+    id: string,
+    fields: Partial<
+      Pick<Run, "unitId" | "endedAt" | "outcome" | "summary" | "repairIssueKey" | "viaAgent" | "taskId">
+    >,
+  ): void {
+    const columns: Record<string, string> = {
+      unitId: "unit_id",
+      endedAt: "ended_at",
+      outcome: "outcome",
+      summary: "summary",
+      repairIssueKey: "repair_issue_key",
+      viaAgent: "via_agent",
+      taskId: "task_id",
+    };
+    const entries = Object.entries(fields).filter(([key]) => key in columns);
+    if (!entries.length) return;
+    const sql = `UPDATE runs SET ${entries.map(([key]) => `${columns[key]} = ?`).join(", ")} WHERE id = ?`;
+    this.db
+      .prepare(sql)
+      .run(...entries.map(([, value]) => (value ?? null) as string | null), id);
+  }
+
+  run(id: string): Run | undefined {
+    const row = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as Row | undefined;
+    return row ? toRun(row) : undefined;
+  }
+
+  runForTask(tenantId: string, taskId: string): Run | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM runs WHERE tenant_id = ? AND task_id = ? ORDER BY started_at DESC LIMIT 1",
+      )
+      .get(tenantId, taskId) as Row | undefined;
+    return row ? toRun(row) : undefined;
+  }
+
+  runForTaskAnyTenant(taskId: string): Run | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1")
+      .get(taskId) as Row | undefined;
+    return row ? toRun(row) : undefined;
+  }
+
+  /** Runs for one work item that started at or after `sinceIso` (newest first). */
+  runsForIssueSince(tenantId: string, issueKey: string, sinceIso: string): Run[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM runs WHERE tenant_id = ? AND issue_key = ? AND started_at >= ? ORDER BY started_at DESC",
+        )
+        .all(tenantId, issueKey, sinceIso) as Row[]
+    ).map(toRun);
+  }
+
+  runsForUnit(tenantId: string, unitId: string, limit = 20): Run[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT * FROM runs WHERE tenant_id = ? AND unit_id = ? ORDER BY started_at DESC LIMIT ?",
+        )
+        .all(tenantId, unitId, limit) as Row[]
+    ).map(toRun);
+  }
+
+  addRunEvent(event: RunEvent): void {
+    this.db
+      .prepare("INSERT INTO run_events (run_id, at, kind, text) VALUES (?, ?, ?, ?)")
+      .run(event.runId, event.at, event.kind, event.text);
+  }
+
+  runEvents(runId: string): RunEvent[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM run_events WHERE run_id = ? ORDER BY at, rowid")
+        .all(runId) as Row[]
+    ).map((row) => ({
+      runId: String(row.run_id),
+      at: String(row.at),
+      kind: String(row.kind),
+      text: String(row.text),
+    }));
+  }
+}
+
+function toUnit(row: Row): StoredUnit {
+  return {
+    tenantId: String(row.tenant_id),
+    unitId: String(row.unit_id),
+    classKey: String(row.class_key),
+    label: String(row.label),
+    adapter: String(row.adapter),
+    state: String(row.state) as StoredUnit["state"],
+    reason: str(row.reason),
+  };
+}
+
+function toRun(row: Row): Run {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    taskId: String(row.task_id),
+    issueKey: String(row.issue_key),
+    classKey: String(row.class_key),
+    unitId: str(row.unit_id),
+    requestedBy: str(row.requested_by),
+    viaAgent: str(row.via_agent),
+    invocationType: str(row.invocation_type),
+    startedAt: String(row.started_at),
+    endedAt: str(row.ended_at),
+    outcome: String(row.outcome) as RunOutcome,
+    summary: str(row.summary),
+    repairIssueKey: str(row.repair_issue_key),
+    requesterKind: (str(row.requester_kind) as Run["requesterKind"]) ?? null,
+    requesterName: str(row.requester_name),
+  };
+}

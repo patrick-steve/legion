@@ -1,0 +1,188 @@
+// Minimal Jira Cloud REST client for Legion Cloud.
+//
+// Tokens come from the Forge invocation (x-forge-oauth-system = the app,
+// x-forge-oauth-user = the invoking user). Writes that make up Legion's record
+// (comments, repair tickets) use the app token so they appear as the app.
+
+export type Adf = { type: "doc"; version: 1; content: unknown[] };
+
+export type JiraIssue = {
+  key: string;
+  summary: string;
+  description: string; // plain text
+  projectKey: string;
+  assigneeId: string | null;
+};
+
+export class JiraError extends Error {
+  status: number;
+  body: unknown;
+  constructor(message: string, status: number, body: unknown) {
+    super(message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export class JiraClient {
+  private base: string;
+  /** A fixed token, or a source asked on every request (see tokens.ts). */
+  private token: string | (() => string);
+  private fetchImpl: typeof fetch;
+
+  constructor(apiBaseUrl: string, token: string | (() => string), fetchImpl: typeof fetch = fetch) {
+    this.base = apiBaseUrl.replace(/\/+$/, "");
+    this.token = token;
+    this.fetchImpl = fetchImpl;
+  }
+
+  /** Every Jira call goes through here, so a long run always sends the newest token. */
+  private bearer(): string {
+    return `Bearer ${typeof this.token === "function" ? this.token() : this.token}`;
+  }
+
+  private async request(method: string, path: string, body?: unknown): Promise<unknown> {
+    const response = await this.fetchImpl(`${this.base}${path}`, {
+      method,
+      headers: {
+        Authorization: this.bearer(),
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+      // keep text
+    }
+    if (!response.ok)
+      throw new JiraError(`${method} ${path} -> ${response.status}`, response.status, parsed);
+    return parsed;
+  }
+
+  async getIssue(key: string): Promise<JiraIssue> {
+    const body = (await this.request(
+      "GET",
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,project,assignee`,
+    )) as { key: string; fields: Record<string, unknown> };
+    const project = (body.fields.project ?? {}) as { key?: string };
+    return {
+      key: body.key,
+      summary: String(body.fields.summary ?? ""),
+      description: adfToText(body.fields.description),
+      projectKey: String(project.key ?? key.split("-")[0]),
+      assigneeId: ((body.fields.assignee ?? null) as { accountId?: string } | null)?.accountId ?? null,
+    };
+  }
+
+  /** Sets (or clears, with null) the assignee. */
+  async assign(issueKey: string, accountId: string | null): Promise<void> {
+    await this.request("PUT", `/rest/api/3/issue/${encodeURIComponent(issueKey)}/assignee`, { accountId });
+  }
+
+  async displayName(accountId: string): Promise<string | undefined> {
+    try {
+      const body = (await this.request(
+        "GET",
+        `/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`,
+      )) as { displayName?: string };
+      return body.displayName;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async isAdmin(): Promise<boolean> {
+    try {
+      const body = (await this.request("GET", "/rest/api/3/mypermissions?permissions=ADMINISTER")) as {
+        permissions?: { ADMINISTER?: { havePermission?: boolean } };
+      };
+      return body.permissions?.ADMINISTER?.havePermission === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async addComment(issueKey: string, body: Adf): Promise<string> {
+    const result = (await this.request(
+      "POST",
+      `/rest/api/3/issue/${encodeURIComponent(issueKey)}/comment`,
+      { body },
+    )) as { id: string };
+    return result.id;
+  }
+
+  /** Creates an issue, using the first non-subtask type if `preferredType` is missing. */
+  async createIssue(input: {
+    projectKey: string;
+    summary: string;
+    description: Adf;
+    preferredType?: string;
+    labels?: string[];
+  }): Promise<string> {
+    const types = (await this.request(
+      "GET",
+      `/rest/api/3/issue/createmeta/${encodeURIComponent(input.projectKey)}/issuetypes`,
+    )) as { issueTypes?: { id: string; name: string; subtask: boolean }[] };
+    const all = (types.issueTypes ?? []).filter((type) => !type.subtask);
+    const preferred = (input.preferredType ?? "Task").toLowerCase();
+    const type =
+      all.find((candidate) => candidate.name.toLowerCase() === preferred) ??
+      all.find((candidate) => candidate.name.toLowerCase() === "task") ??
+      all[0];
+    if (!type) throw new JiraError(`No issue type in ${input.projectKey}`, 400, types);
+    const created = (await this.request("POST", "/rest/api/3/issue", {
+      fields: {
+        project: { key: input.projectKey },
+        issuetype: { id: type.id },
+        summary: input.summary.slice(0, 250),
+        description: input.description,
+        ...(input.labels ? { labels: input.labels } : {}),
+      },
+    })) as { key: string };
+    return created.key;
+  }
+
+  /** `blockerKey` blocks `blockedKey` (Jira's standard "Blocks" link type). */
+  async linkBlocks(blockerKey: string, blockedKey: string): Promise<void> {
+    await this.request("POST", "/rest/api/3/issueLink", {
+      type: { name: "Blocks" },
+      outwardIssue: { key: blockedKey },
+      inwardIssue: { key: blockerKey },
+    });
+  }
+
+  async attach(issueKey: string, filename: string, mediaType: string, data: Uint8Array<ArrayBuffer> | Uint8Array): Promise<void> {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(data)], { type: mediaType }), filename);
+    const response = await this.fetchImpl(
+      `${this.base}/rest/api/3/issue/${encodeURIComponent(issueKey)}/attachments`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: this.bearer(),
+          Accept: "application/json",
+          "X-Atlassian-Token": "no-check",
+        },
+        body: form,
+      },
+    );
+    if (!response.ok)
+      throw new JiraError(`attach ${issueKey} -> ${response.status}`, response.status, await response.text());
+  }
+}
+
+/** Flattens Atlassian Document Format to plain text (good enough for job input). */
+export function adfToText(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object") return "";
+  const value = node as { type?: string; text?: string; content?: unknown[] };
+  if (value.type === "text") return value.text ?? "";
+  if (value.type === "hardBreak") return "\n";
+  const inner = (value.content ?? []).map(adfToText).join("");
+  const block = ["paragraph", "heading", "listItem", "codeBlock", "blockquote"];
+  return value.type && block.includes(value.type) ? `${inner}\n` : inner;
+}

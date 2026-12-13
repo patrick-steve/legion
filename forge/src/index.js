@@ -1,0 +1,89 @@
+// Forge function handlers: Rovo actions and the admin page resolver.
+import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
+import ResolverModule from "@forge/resolver";
+import { assignToMachine, listMachines } from "./machines.js";
+import { onAssigned, onCommented, onUpdated } from "./triggers.js";
+
+// @forge/resolver is CommonJS; under "type": "module" the default import is the
+// whole module object, so take its .default when present.
+const Resolver = ResolverModule.default ?? ResolverModule;
+
+const REMOTE = "legion-cloud";
+
+function jiraClient(actAsUser) {
+  const client = actAsUser ? asUser() : asApp();
+  return async (method, path, body) => {
+    // Paths are built from validated keys only (see machines.js).
+    const response = await client.requestJira(assumeTrustedRoute(path), {
+      method,
+      headers: { Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await response.text();
+    let parsed;
+    try {
+      parsed = text ? JSON.parse(text) : undefined;
+    } catch {
+      parsed = text.slice(0, 500);
+    }
+    return { status: response.status, body: parsed };
+  };
+}
+
+async function cloud(path, body) {
+  const response = await invokeRemote(REMOTE, {
+    path,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    const error = new Error(`Legion Cloud ${path} -> ${response.status}: ${text.slice(0, 300)}`);
+    error.status = response.status;
+    error.body = text;
+    throw error;
+  }
+  return text ? JSON.parse(text) : undefined;
+}
+
+// --- Rovo actions ------------------------------------------------------------
+export async function listMachinesAction() {
+  try {
+    return await listMachines(cloud);
+  } catch (error) {
+    console.error(String(error));
+    return "Legion Cloud is not reachable right now.";
+  }
+}
+
+export async function assignToMachineAction(payload) {
+  const result = await assignToMachine(payload, {
+    jira: jiraClient(true),
+    cloud,
+    accountId: payload?.context?.accountId,
+  });
+  return result.message;
+}
+
+// --- Jira event triggers -------------------------------------------------------
+// Errors are logged, never thrown: a failed trigger must not retry-storm Jira.
+const trigger = (handler, name) => async (event) => {
+  try {
+    const result = await handler(event, { jira: jiraClient(false), cloud });
+    console.log(`[legion] ${name}`, JSON.stringify(result));
+  } catch (error) {
+    console.error(`[legion] ${name} failed`, String(error));
+  }
+};
+export const assignedTrigger = trigger(onAssigned, "assigned");
+export const updatedTrigger = trigger(onUpdated, "updated");
+export const commentedTrigger = trigger(onCommented, "commented");
+
+// --- admin page --------------------------------------------------------------
+const resolver = new Resolver();
+resolver.define("overview", () => cloud("/forge/admin/overview", {}));
+resolver.define("pairBridge", ({ payload }) => cloud("/forge/admin/pair-bridge", { label: payload?.label }));
+resolver.define("saveSettings", ({ payload }) => cloud("/forge/admin/settings", payload ?? {}));
+resolver.define("selfCheck", ({ payload }) => cloud("/forge/self-check", { unitId: payload?.unitId }));
+export const adminResolver = resolver.getDefinitions();

@@ -1,0 +1,209 @@
+# Legion. Machines become Jira assignees.
+# LEGION_CLOUD_URL: the public https URL of Legion Cloud (set in the shell at deploy).
+app:
+  id: ari:cloud:ecosystem::app/a3945661-3935-4f96-8210-6bf87d67909c
+  runtime:
+    name: nodejs24.x
+environment:
+  variables:
+    - LEGION_CLOUD_URL
+modules:
+  # One agent per machine CLASS (a pool). Legion Cloud picks a free unit.
+  # Names must match MACHINE_CLASSES in src/machines.js and cloud/src/server.ts.
+  rovo:agentConnector:
+    - key: test-rig
+      name: Test Rig
+      icon: resource:icons;icons/agent-robot.svg
+      description: A physical test rig. Assign a work item to run it; it reports
+        progress, asks when it needs input, and attaches results.
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-test-rig
+            streaming: true
+    - key: simulation-server
+      name: Simulation Server
+      icon: resource:icons;icons/noun-conveyor-belt-8405324.svg
+      description: A simulation server (e.g. OpenFOAM). Assign a work item to run a
+        case; results are attached to the work item.
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-simulation-server
+            streaming: true
+  # The AI side: a Rovo agent that can hand work to machines. Rovo asks the
+  # person to confirm before the assignment (UPDATE action), and Legion records
+  # "Assigned by Legion Dispatcher (AI agent) · approved by <person>".
+  rovo:agent:
+    - key: legion-dispatcher
+      name: Legion Dispatcher
+      description: Sends Jira work items to the team's machines (test rigs, simulation
+        servers) and reports what is free.
+      icon: resource:icons;icons/agent-robot.svg
+      prompt: >
+        You help people hand Jira work items to machines. Machines are Jira
+        assignees grouped by class: "Test Rig" (physical tests) and "Simulation
+        Server" (simulations such as CFD).
+
+        When asked what machines exist or are free, call list-machines and
+        summarise the answer briefly.
+
+        When asked to run, test, simulate or send a work item to a machine,
+        decide the class from the request and the work item, then call
+        assign-to-machine with the work item key and the class name. If the
+        class is unclear, ask. Never invent work item keys. Legion picks a free
+        unit of the class. Only if the person names a particular unit (such as
+        "cfd-02" or "Simulation Server 2"), also pass it as unit; the job then
+        waits for that unit. After assigning, tell the person that progress
+        appears in the work item's agent panel.
+      conversationStarters:
+        - Which machines are free right now?
+        - Send this work item to the Test Rig
+        - Run this case on the Simulation Server
+      actions:
+        - list-machines
+        - assign-to-machine
+  action:
+    - key: list-machines
+      name: List machines
+      function: list-machines-fn
+      actionVerb: GET
+      description: Lists the machine classes on this site, how many units each has,
+        and which are free, busy, offline or out of service.
+    - key: assign-to-machine
+      name: Assign work item to a machine
+      function: assign-to-machine-fn
+      actionVerb: UPDATE
+      description: Assigns a Jira work item to a machine class (Test Rig or Simulation
+        Server), which then runs it.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: Work item key such as PLAT-12.
+        machine:
+          title: Machine class
+          type: string
+          required: true
+          description: '"Test Rig" or "Simulation Server".'
+        unit:
+          title: Specific unit
+          type: string
+          required: false
+          description: Only when the person asks for a particular unit, its id or
+            name from list-machines (such as cfd-02). Leave empty to use any free unit.
+  jira:adminPage:
+    - key: legion-admin
+      title: Legion machines
+      resource: admin
+      render: native
+      resolver:
+        function: admin-resolver-fn
+  # Jira starts a machine agent only when a person assigns it. These triggers let
+  # Legion start runs assigned by automation rules or other apps, answer machine
+  # questions from comments, and self-check a machine when its repair is resolved.
+  # ignoreSelf: Legion's own writes (comments, hand-backs) don't re-trigger it.
+  trigger:
+    - key: legion-assigned
+      function: assigned-trigger-fn
+      events:
+        - avi:jira:assigned:issue
+      filter:
+        ignoreSelf: true
+    - key: legion-updated
+      function: updated-trigger-fn
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+    - key: legion-commented
+      function: commented-trigger-fn
+      events:
+        - avi:jira:commented:issue
+      filter:
+        ignoreSelf: true
+    # Install/upgrade: hand Legion Cloud an app token straight away.
+    - key: legion-lifecycle
+      endpoint: legion-refresh
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+  # Atlassian app tokens last 2-4 hours and can't be refreshed on demand; every
+  # call into Legion Cloud brings a fresh one. This hourly call guarantees Legion
+  # always holds one valid for over an hour, so a long run (hours of simulation)
+  # can still write its record, results and repair ticket when it ends.
+  scheduledTrigger:
+    - key: legion-token-refresh
+      endpoint: legion-refresh
+      interval: hour
+  function:
+    - key: assigned-trigger-fn
+      handler: index.assignedTrigger
+    - key: updated-trigger-fn
+      handler: index.updatedTrigger
+    - key: commented-trigger-fn
+      handler: index.commentedTrigger
+    - key: list-machines-fn
+      handler: index.listMachinesAction
+    - key: assign-to-machine-fn
+      handler: index.assignToMachineAction
+    - key: admin-resolver-fn
+      handler: index.adminResolver
+  # Jira calls these for the agentConnector agents (A2A JSON-RPC).
+  endpoint:
+    - key: legion-refresh
+      remote: legion-cloud
+      route:
+        path: /forge/refresh
+      auth:
+        appSystemToken:
+          enabled: true
+    - key: a2a-test-rig
+      remote: legion-cloud
+      route:
+        path: /a2a/test-rig
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: a2a-simulation-server
+      remote: legion-cloud
+      route:
+        path: /a2a/simulation-server
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+remotes:
+  - key: legion-cloud
+    baseUrl: ${LEGION_CLOUD_URL}
+    # compute: Forge functions call it with invokeRemote(); auth here applies
+    # to those function calls (endpoint auth above applies to Jira's calls).
+    operations:
+      - compute
+    auth:
+      appSystemToken:
+        enabled: true
+      appUserToken:
+        enabled: true
+resources:
+  - key: icons
+    path: resources
+  - key: admin
+    path: src/frontend/admin.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:app-user-token
+    - read:app-system-token

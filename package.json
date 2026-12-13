@@ -1,0 +1,21 @@
+{
+  "name": "legion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Legion: machines as Jira assignees (Atlassian Forge + Rovo agentConnector)",
+  "workspaces": ["cloud", "bridge"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test \"cloud/test/*.test.ts\" \"bridge/test/*.test.ts\" && npm --prefix forge test",
+    "typecheck": "tsc -p tsconfig.json",
+    "cloud": "node cloud/src/index.ts",
+    "bridge": "node bridge/src/index.ts"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0",
+    "@types/node": "24",
+    "@types/ws": "^8.5",
+    "typescript": "^5.9"
+  }
+}

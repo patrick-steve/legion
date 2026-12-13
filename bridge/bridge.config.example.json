@@ -1,0 +1,8 @@
+{
+  "cloudUrl": "http://localhost:8080",
+  "token": "lb_paste_the_token_from_the_Legion_admin_page",
+  "units": [
+    { "unitId": "rig-01", "classKey": "test-rig", "label": "Test rig 1", "adapter": "sim" },
+    { "unitId": "cfd-01", "classKey": "simulation-server", "label": "CFD server 1", "adapter": "sim" }
+  ]
+}

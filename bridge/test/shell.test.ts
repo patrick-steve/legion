@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import type { JobEvent } from "../../protocol/protocol.ts";
+import { CanceledError, type JobContext } from "../src/adapter.ts";
+import { createShellAdapter, parseLine } from "../src/shell.ts";
+
+const tool = fileURLToPath(new URL("./fixtures/tool.mjs", import.meta.url));
+const adapter = createShellAdapter({ command: [process.execPath, tool], selfCheck: [process.execPath, "-e", "console.log('@legion done all good')"] });
+
+function context(answers: string[] = [], abort = new AbortController()) {
+  const events: JobEvent[] = [];
+  const asked: string[] = [];
+  const ctx: JobContext = {
+    emit: (event) => events.push(event),
+    ask: async (question) => {
+      asked.push(question);
+      return answers.shift() ?? "";
+    },
+    signal: abort.signal,
+  };
+  return { ctx, events, asked, abort };
+}
+const request = (summary: string) => ({ issueKey: "SIM-1", summary, description: "" });
+
+test("parseLine reads @legion lines only", () => {
+  assert.deepEqual(parseLine("@legion progress 50%"), { verb: "progress", rest: "50%" });
+  assert.equal(parseLine("plain output"), undefined);
+});
+
+test("shell adapter: progress, a question answered on stdin, attachments, done", async () => {
+  const { ctx, events, asked } = context(["B"]);
+  const outcome = await adapter.run(request("happy"), ctx);
+  assert.deepEqual(outcome, { kind: "done", summary: "Used B" });
+  assert.deepEqual(asked, ["Pick one:\nA or B"]);
+  assert.deepEqual(events[0], { kind: "progress", text: "Working on SIM-1" });
+  const csv = events.find((event) => event.kind === "artifact" && event.name === "SIM-1-out.csv");
+  assert.deepEqual(csv, { kind: "artifact", name: "SIM-1-out.csv", mediaType: "text/csv", text: "answer\nB\n" });
+  const png = events.find((event) => event.kind === "artifact" && event.name === "SIM-1-pic.png");
+  assert.equal(png?.kind === "artifact" && png.mediaType, "image/png");
+  assert.equal(png?.kind === "artifact" && png.base64, Buffer.from([137, 80, 78, 71]).toString("base64"));
+});
+
+test("shell adapter: failed keeps its detail; a crash is a fault with the log tail", async () => {
+  assert.deepEqual(await adapter.run(request("failed"), context().ctx), {
+    kind: "failed",
+    reason: "Settings refused",
+    detail: "first line",
+  });
+  const crash = await adapter.run(request("crash"), context().ctx);
+  assert.equal(crash.kind, "fault");
+  assert.match(crash.kind === "fault" ? crash.reason : "", /exited with code 3/);
+  assert.match(crash.kind === "fault" ? (crash.detail ?? "") : "", /Segmentation fault/);
+  assert.deepEqual(await adapter.run(request("quiet"), context().ctx), { kind: "done", summary: "Finished." });
+});
+
+test("shell adapter: cancel stops the tool", async () => {
+  const { ctx, events, abort } = context();
+  const running = adapter.run(request("hang"), ctx);
+  while (!events.length) await new Promise((resolve) => setTimeout(resolve, 20));
+  abort.abort();
+  await assert.rejects(running, CanceledError);
+});
+
+test("shell adapter: self-check uses the exit code and last line", async () => {
+  assert.deepEqual(await adapter.selfCheck(), { passed: true, detail: "all good" });
+  const failing = createShellAdapter({ command: ["x"], selfCheck: [process.execPath, "-e", "console.log('disk full'); process.exit(1)"] });
+  assert.deepEqual(await failing.selfCheck(), { passed: false, detail: "disk full" });
+});
