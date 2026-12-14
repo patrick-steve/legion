@@ -41,7 +41,15 @@ function runState(run) {
   return OUTCOME[run.outcome] ?? { label: run.outcome, appearance: "default" };
 }
 
-const time = (iso) => (iso ? iso.slice(11, 16) : "");
+/** In the person's own time zone: "08:24", or "12 Dec, 08:24" when not today. */
+function time(iso) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  const clock = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString()
+    ? clock
+    : `${date.toLocaleDateString([], { day: "numeric", month: "short" })}, ${clock}`;
+}
 
 /** "1–60 s, set by the owner. Default 10." */
 function limitText(spec) {
@@ -67,7 +75,7 @@ function RunCard({ run }) {
       <Inline space="space.100" alignBlock="center">
         <Lozenge appearance={state.appearance}>{state.label}</Lozenge>
         <Text>
-          {where} · {run.live ? `started ${time(run.startedAt)} UTC` : `ended ${time(run.endedAt)} UTC`}
+          {where} · {run.live ? `started ${time(run.startedAt)}` : `ended ${time(run.endedAt)}`}
         </Text>
       </Inline>
       {run.help && (
@@ -108,6 +116,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState();
   const [notice, setNotice] = useState();
+  // Set when this person just assigned it: the run appears a few seconds later.
+  const [starting, setStarting] = useState();
   const timer = useRef();
 
   const load = () =>
@@ -123,20 +133,29 @@ function App() {
     load().then((value) => {
       if (!value) return;
       const saved = value.savedJob;
-      const first = value.classes[0];
-      setClassKey(saved?.classKey ?? first?.key);
-      setJobId(saved?.job ?? first?.jobs[0]?.id);
+      // Default to the machine this work item is saved for, assigned to, or last ran on.
+      const known = (key) => value.classes.find((c) => c.key === key);
+      const start = known(saved?.classKey) ?? known(value.assignee?.machineClass) ?? known(value.run?.classKey) ?? value.classes[0];
+      setClassKey(start?.key);
+      setJobId(saved?.job ?? start?.jobs[0]?.id);
       setUnitId(saved?.unitId ?? "");
       setValues(Object.fromEntries(Object.entries(saved?.values ?? {}).map(([key, v]) => [key, String(v)])));
     });
   }, []);
 
-  // While a run is live, keep the state fresh.
+  // A new run has started once the latest run began after the assignment.
+  const started = starting && panel?.run && Date.parse(panel.run.startedAt) >= starting - 5000;
+  useEffect(() => {
+    if (started) setNotice(undefined);
+    if (started || (starting && Date.now() - starting > 60000)) setStarting(undefined);
+  }, [started, panel]);
+
+  // While a run is live, or one is about to start, keep the state fresh.
   useEffect(() => {
     clearInterval(timer.current);
-    if (panel?.run?.live) timer.current = setInterval(load, 5000);
+    if (panel?.run?.live || starting) timer.current = setInterval(load, starting ? 2500 : 5000);
     return () => clearInterval(timer.current);
-  }, [panel?.run?.live]);
+  }, [panel?.run?.live, starting]);
 
   if (error)
     return (
@@ -159,7 +178,7 @@ function App() {
 
   const machineClass = panel.classes.find((c) => c.key === classKey);
   const job = machineClass?.jobs.find((j) => j.id === jobId);
-  const live = panel.run?.live;
+  const live = panel.run?.live || Boolean(starting);
   const saved = panel.savedJob;
   const showForm = !live && (editing || !saved);
 
@@ -187,7 +206,7 @@ function App() {
     try {
       const outcome = await invoke("assign", { classKey: key });
       setNotice(outcome);
-      setTimeout(load, 3000);
+      if (outcome.ok) setStarting(Date.now());
     } catch (reason) {
       setNotice({ ok: false, message: String(reason?.message ?? reason) });
     } finally {
@@ -208,7 +227,13 @@ function App() {
 
   return (
     <Stack space="space.200">
-      {panel.run && <RunCard run={panel.run} />}
+      {starting && !started && (
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="small" label="Starting" />
+          <Text>Starting on the machine…</Text>
+        </Inline>
+      )}
+      {panel.run && (!starting || started) && <RunCard run={panel.run} />}
 
       {notice && (
         <SectionMessage appearance={notice.ok ? "success" : "error"}>
