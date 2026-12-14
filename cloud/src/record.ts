@@ -1,7 +1,9 @@
 // The run record Legion writes onto the work item, and the repair ticket body.
-// Wording rule (user decision, 8 Dec 2026): when an AI agent assigned the
+// Wording rule (user decisions, 8 and 14 Dec 2026): when an AI agent assigned the
 // machine, the record reads "Assigned by <agent> (AI agent) · approved by <person>"
-// (Rovo, confirmed per run) or "<agent> via MCP (AI agent), acting for <person>".
+// (Rovo, confirmed per run). A coding agent over MCP only proposes a run; a person
+// approves it in Legion's panel: "Proposed by <agent> via MCP (AI agent), acting
+// for <person> · approved by <person>". "Agents propose. People approve."
 
 import type { Adf } from "./jira.ts";
 import type { Run, RunEvent, StoredUnit } from "./store.ts";
@@ -31,7 +33,9 @@ const HOW: Record<string, string> = {
 /** Suffix the MCP tools add to an agent's name ("Claude Code via MCP"). Keep in step with forge/src/mcp.js. */
 export const VIA_MCP = " via MCP";
 
-export function assignedByLine(run: Pick<Run, "requestedBy" | "viaAgent" | "requesterKind" | "requesterName">): unknown[] {
+export function assignedByLine(
+  run: Pick<Run, "requestedBy" | "viaAgent" | "requesterKind" | "requesterName" | "actingFor">,
+): unknown[] {
   if (run.requesterKind)
     return [
       bold("Assigned by: "),
@@ -39,6 +43,9 @@ export function assignedByLine(run: Pick<Run, "requestedBy" | "viaAgent" | "requ
     ];
   const person = run.requestedBy ? mention(run.requestedBy) : text("unknown");
   if (!run.viaAgent) return [bold("Assigned by: "), person];
+  // An agent's proposal, approved by a person's click in Legion's panel.
+  if (run.actingFor)
+    return [bold("Proposed by: "), text(`${run.viaAgent} (AI agent), acting for `), mention(run.actingFor), text(" · approved by "), person];
   // A coding agent over MCP acts for the person who connected it, without a
   // per-run confirmation, so it never claims an approval that didn't happen.
   // Rovo's Dispatcher asks the person to confirm each assignment: "approved by".
@@ -93,7 +100,7 @@ export function runRecord(input: {
     lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
   const steps = events
     .filter((event) =>
-      ["job", "progress", "ask", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
+      ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
     )
     .slice(-15)
     .map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);

@@ -317,6 +317,7 @@ _Reply here to answer the machine._`));
         },
         requestedBy,
         viaAgent: note?.agentName ?? null,
+        actingFor: note?.actingFor ?? null,
         unitId: note?.unitId ?? ("unitId" in saved ? saved.unitId : null) ?? null,
         ...("mismatch" in saved ? { refusal: saved.mismatch } : {}),
         invocationType: invocation.invocationType ?? null,

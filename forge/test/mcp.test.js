@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getRunResultTool, listMachinesTool, parseValues, runOnMachineTool } from "../src/mcp.js";
+import { getRunResultTool, listMachinesTool, parseValues, runOnMachineTool, suggestAnswerTool } from "../src/mcp.js";
 
 const SIM = { accountId: "agent-sim", accountType: "app", displayName: "Simulation Server", active: true };
 const CAVITY = {
@@ -31,17 +31,25 @@ const MACHINES = {
 const REFUSAL = "Refused: Reynolds number 5,000 is over the Simulation Server's limit (1–2,000), set by its owner. Nothing ran. Only the owner can raise it.";
 
 /** Fake Jira (as the person) and Legion Cloud, recording every call. */
-function fakes({ visible = true, run = null, attachments = [], files = {}, canCreate = true } = {}) {
+function fakes({ visible = true, run = null, attachments = [], files = {}, canCreate = true, saved, waiting = true } = {}) {
   const calls = [];
+  const appJira = async (method, path, body) => {
+    calls.push({ app: true, method, path, body });
+    return { status: 201 };
+  };
   const jira = async (method, path, body) => {
     calls.push({ method, path, body });
+    if (path === "/rest/api/3/myself") return { status: 200, body: { displayName: "Pat" } };
     if (path === "/rest/api/3/serverInfo") return { status: 200, body: { baseUrl: "https://site.example/" } };
     if (path.startsWith("/rest/api/3/users/search")) return { status: 200, body: [SIM] };
     if (path.startsWith("/rest/api/3/issue/createmeta/PLAT/issuetypes"))
       return canCreate ? { status: 200, body: { issueTypes: [{ id: "1", name: "Sub-task", subtask: true }, { id: "2", name: "Story" }, { id: "3", name: "Task" }] } } : { status: 403 };
     if (method === "POST" && path === "/rest/api/3/issue") return { status: 201, body: { key: "PLAT-99" } };
     if (method === "GET" && path.startsWith("/rest/api/3/issue/PLAT-7?fields=attachment"))
-      return visible ? { status: 200, body: { fields: { summary: "x", attachment: attachments } } } : { status: 404 };
+      return visible
+        ? { status: 200, body: { fields: { summary: "x", attachment: attachments }, properties: saved ? { "legion-job": saved } : {} } }
+        : { status: 404 };
+    if (method === "GET" && path === "/rest/api/3/issue/PLAT-7?fields=summary") return visible ? { status: 200, body: { fields: { summary: "x" } } } : { status: 404 };
     if (method === "GET" && /\/rest\/api\/3\/issue\/PLAT-(7|99)\?fields=assignee$/.test(path)) return { status: 200, body: { fields: { assignee: null } } };
     if (method === "PUT") return { status: path.endsWith("/assignee") ? 204 : 200 };
     return { status: 404 };
@@ -59,9 +67,10 @@ function fakes({ visible = true, run = null, attachments = [], files = {}, canCr
         ? { ok: false, message: REFUSAL }
         : { ok: true, values: { reynolds: Number(body.values.reynolds ?? 100), mesh: 20 }, missing: [], sentence: "A free Simulation Server will run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid." };
     if (path === "/forge/panel") return { classes: [], run };
+    if (path === "/forge/suggest-answer") return waiting ? { ok: true, question: "A: 0.002 s, B: 0.001 s or C: stop?" } : { ok: false, reason: "not-waiting" };
     return undefined;
   };
-  return { jira, jiraText, cloud, calls, accountId: "pat" };
+  return { jira, appJira, jiraText, cloud, calls, accountId: "pat" };
 }
 
 test("list_machines gives connected types, their units and each job's values with the owner's limits", async () => {
@@ -82,26 +91,50 @@ test("values are read from JSON or key=value pairs", () => {
   assert.match(parseValues("{oops").error, /JSON object/);
 });
 
-test("run_on_machine saves the checked job and assigns the work item, as the person, naming the agent", async () => {
+test("run_on_machine only proposes: the checked job waits on the work item for a person's approval", async () => {
   const f = fakes();
   const result = await runOnMachineTool(
-    { machineType: "simulation server", job: "Lid-driven cavity flow", values: '{"Reynolds number": 1000}', issueKey: "plat-7", agentName: "Claude Code" },
+    {
+      machineType: "simulation server",
+      job: "Lid-driven cavity flow",
+      values: '{"Reynolds number": 1000}',
+      issueKey: "plat-7",
+      agentName: "Claude Code",
+      reason: "Re 1000 is the next point of the sweep.",
+    },
     f,
   );
   assert.equal(result.ok, true);
+  assert.equal(result.ran, false, "nothing runs on an agent's say-so");
+  assert.equal(result.status, "Waiting for approval");
   assert.equal(result.issueKey, "PLAT-7");
   assert.equal(result.url, "https://site.example/browse/PLAT-7");
   assert.match(result.job, /Reynolds number 1,000/);
+  assert.match(result.message, /Nothing runs until a person approves it/);
   assert.match(result.next, /get_run_result/);
   const check = f.calls.find((c) => c.path === "/forge/job-check");
   assert.deepEqual(check.body, { classKey: "simulation-server", job: "cavity", values: { reynolds: "1000" }, unitId: null }, "labels map to value keys");
   const saved = f.calls.find((c) => c.method === "PUT" && c.path.includes("/properties/legion-job"));
   assert.equal(saved.body.savedBy, "pat");
-  const note = f.calls.find((c) => c.path === "/forge/agent-assignment");
-  assert.deepEqual(note.body, { issueKey: "PLAT-7", agentName: "Claude Code via MCP", approverAccountId: "pat" });
-  const assign = f.calls.find((c) => c.method === "PUT" && c.path.endsWith("/assignee"));
-  assert.deepEqual(assign.body, { accountId: "agent-sim" });
-  assert.ok(f.calls.indexOf(note) < f.calls.indexOf(assign), "the agent is named before the run starts");
+  const { proposedAt, ...proposal } = saved.body.proposal;
+  assert.ok(Date.parse(proposedAt));
+  assert.deepEqual(proposal, {
+    agentName: "Claude Code via MCP",
+    actingFor: "pat",
+    actingForName: "Pat",
+    reason: "Re 1000 is the next point of the sweep.",
+    sentence: "A free Simulation Server will run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid.",
+    status: "pending",
+  });
+  assert.equal(f.calls.some((c) => c.path?.endsWith("/assignee") && c.method === "PUT"), false, "never assigned by the agent");
+  assert.equal(f.calls.some((c) => c.path === "/forge/agent-assignment"), false);
+  const comment = f.calls.find((c) => c.app && c.path === "/rest/api/3/issue/PLAT-7/comment");
+  const [first, reason, last] = comment.body.body.content.map((p) => p.content);
+  assert.equal(first[0].text, "🤖 Claude Code via MCP (AI agent), acting for ");
+  assert.deepEqual(first[1], { type: "mention", attrs: { id: "pat" } }, "the person it acts for is notified");
+  assert.match(first[2].text, /proposes a run: A free Simulation Server will run/);
+  assert.equal(reason[0].text, "Reason: Re 1000 is the next point of the sweep.");
+  assert.match(last[0].text, /^Nothing runs until a person approves it in Legion's panel/);
 });
 
 test("run_on_machine refuses values over the owner's limit before touching Jira", async () => {
@@ -178,7 +211,13 @@ test("get_run_result returns the outcome, the step log and this run's files, wit
   const live = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: { ...run, outcome: "waiting-for-input", live: true, question: "Time step too large. Retry at 0.001 s?", endedAt: null } }));
   assert.equal(live.finished, false);
   assert.equal(live.status, "Waiting for an answer");
-  assert.match(live.howToAnswer, /commenting on the work item/);
+  assert.match(live.howToAnswer, /suggest_answer/);
+  const suggested = await getRunResultTool(
+    { issueKey: "PLAT-7" },
+    fakes({ run: { ...run, outcome: "waiting-for-input", live: true, question: "A, B or C?", endedAt: null, suggestion: { agentName: "Claude Code via MCP", answer: "A", reason: "Courant 6.87", at: "x" } } }),
+  );
+  assert.deepEqual(suggested.suggestion, { answer: "A", reason: "Courant 6.87", by: "Claude Code via MCP" });
+  assert.match(suggested.howToAnswer, /waiting for a person to approve/);
   assert.match(live.next, /again/);
 
   const saving = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: { ...run, outcome: "completed", saving: true } }));
@@ -187,4 +226,55 @@ test("get_run_result returns the outcome, the step log and this run's files, wit
   assert.match(saving.next, /files are still being attached/);
 
   assert.match((await getRunResultTool({ issueKey: "PLAT-7" }, fakes())).message, /Nothing has run on PLAT-7 yet/);
+});
+
+test("get_run_result says when a proposed run waits for approval, was declined, or is starting", async () => {
+  const proposal = { agentName: "Claude Code via MCP", sentence: "CFD Server 1 will run it.", proposedAt: "2026-12-14T09:00:00.000Z" };
+  const old = { className: "Simulation Server", unit: null, outcome: "completed", live: false, startedAt: "2026-12-14T08:00:00.000Z", endedAt: "2026-12-14T08:01:00.000Z", steps: [] };
+
+  const pending = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: old, saved: { classKey: "simulation-server", job: "cavity", proposal: { ...proposal, status: "pending" } } }));
+  assert.equal(pending.finished, false);
+  assert.equal(pending.status, "Waiting for approval");
+  assert.equal(pending.job, "CFD Server 1 will run it.");
+  assert.match(pending.next, /Don't propose it again/);
+
+  const declined = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ saved: { proposal: { ...proposal, status: "declined", decidedAt: "2026-12-14T09:05:00.000Z" } } }));
+  assert.equal(declined.finished, true);
+  assert.equal(declined.status, "Declined");
+  assert.match(declined.message, /Nothing ran/);
+
+  const approved = { ...proposal, status: "approved", decidedAt: "2026-12-14T09:05:00.000Z" };
+  const starting = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: old, saved: { proposal: approved } }));
+  assert.equal(starting.status, "Approved, starting");
+  assert.equal(starting.finished, false);
+
+  const running = { ...old, outcome: "running", live: true, startedAt: "2026-12-14T09:05:03.000Z", endedAt: null };
+  assert.equal((await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: running, saved: { proposal: approved } }))).status, "Running", "the approved run itself");
+});
+
+test("suggest_answer needs a reason, and only suggests: a person approves before the machine gets it", async () => {
+  const f = fakes();
+  assert.match((await suggestAnswerTool({ issueKey: "PLAT-7", answer: "A" }, f)).message, /Give your reason/);
+  assert.match((await suggestAnswerTool({ issueKey: "PLAT-7", reason: "x" }, f)).message, /Give the answer/);
+  assert.match((await suggestAnswerTool({ issueKey: "PLAT-7", answer: "A", reason: "x" }, fakes({ visible: false }))).message, /can't see it/);
+  assert.match((await suggestAnswerTool({ issueKey: "PLAT-7", answer: "A", reason: "x" }, fakes({ waiting: false }))).message, /isn't waiting for an answer/);
+
+  const result = await suggestAnswerTool(
+    { issueKey: "plat-7", answer: "A", reason: "Courant number reached 6.87; it must stay below 1.", agentName: "Claude Code" },
+    f,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.status, "Waiting for approval");
+  assert.match(result.message, /only when a person approves it/);
+  assert.deepEqual(f.calls.find((c) => c.path === "/forge/suggest-answer").body, {
+    issueKey: "PLAT-7",
+    agentName: "Claude Code via MCP",
+    answer: "A",
+    reason: "Courant number reached 6.87; it must stay below 1.",
+    actingForAccountId: "pat",
+    actingForName: "Pat",
+  });
+  const comment = f.calls.find((c) => c.app && c.path === "/rest/api/3/issue/PLAT-7/comment");
+  assert.ok(comment, "posted as Legion, so it is never read as the person's own answer");
+  assert.match(comment.body.body.content[0].content[2].text, /suggests an answer to the machine's question: A/);
 });

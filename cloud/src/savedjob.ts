@@ -14,6 +14,8 @@ export type SavedJob = {
   job: string;
   values: Record<string, JobValue>;
   unitId: string | null;
+  /** Set while an AI agent's proposed run waits for a person's Approve: the agent's name. */
+  pendingProposal?: string;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -31,7 +33,10 @@ export function parseSavedJob(raw: unknown): SavedJob | undefined {
     }
   }
   const unitId = typeof raw.unitId === "string" && raw.unitId ? raw.unitId : null;
-  return { classKey: raw.classKey, job: raw.job.slice(0, 64), values, unitId };
+  const proposal = isObject(raw.proposal) ? raw.proposal : undefined;
+  const pending =
+    proposal?.status === "pending" ? (typeof proposal.agentName === "string" && proposal.agentName ? proposal.agentName.slice(0, 60) : "An AI agent") : undefined;
+  return { classKey: raw.classKey, job: raw.job.slice(0, 64), values, unitId, ...(pending ? { pendingProposal: pending } : {}) };
 }
 
 /**
@@ -45,6 +50,12 @@ export function useSavedJob(
   className: (key: string) => string,
 ): { job?: string; values?: Record<string, JobValue>; unitId?: string | null } | { mismatch: string } {
   if (!saved) return {};
+  // "Agents propose. People approve.": an agent's run never starts by any route
+  // (another tool setting the assignee, say) until a person approves it.
+  if (saved.pendingProposal)
+    return {
+      mismatch: `Refused: ${saved.pendingProposal} (AI agent) proposed this run and it is waiting for a person's approval. Approve or decline it in Legion's panel on this work item. Nothing ran.`,
+    };
   if (saved.classKey !== classKey)
     return {
       mismatch: `The job saved on this work item is for the ${className(saved.classKey)}, not the ${className(classKey)}. Assign it to the ${className(saved.classKey)}, or change the job in the Legion panel.`,

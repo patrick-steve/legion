@@ -96,6 +96,8 @@ modules:
   # Any coding agent (Claude Code, Rovo Dev CLI, ...) through Atlassian's MCP
   # server: https://mcp.atlassian.com/forge/<app id>. Tools run as the person
   # who connected the agent, with the same owner's limits as the job form.
+  # Agents propose, people approve: a run or an answer from an agent waits for a
+  # person's Approve in Legion's panel on the work item.
   rovo:mcp:
     - key: legion-mcp
       name: Legion machines
@@ -103,6 +105,7 @@ modules:
         - list_machines
         - run_on_machine
         - get_run_result
+        - suggest_answer
   action:
     - key: list_machines
       name: List machines
@@ -113,13 +116,13 @@ modules:
         jobs each type runs with every value's owner-set limits and default. Call
         this before run_on_machine.
     - key: run_on_machine
-      name: Run a job on a machine
+      name: Propose a job on a machine
       function: mcp-run-on-machine-fn
       actionVerb: UPDATE
-      description: Runs a job on a real machine for a Jira work item. Give
-        machineType, job and values from list_machines, plus issueKey (or
-        projectKey and summary to create one). Values past the owner's limits are
-        refused. Returns at once; then poll get_run_result.
+      description: Proposes a job on a real machine for a Jira work item; it runs
+        once a person approves it in Jira. Give machineType, job and values from
+        list_machines, issueKey (or projectKey and summary) and your reason. Values
+        past the owner's limits are refused.
       inputs:
         machineType:
           title: Machine type
@@ -167,6 +170,41 @@ modules:
           required: false
           description: Your own name (such as "Claude Code"), shown in the run record
             as "<name> via MCP".
+        reason:
+          title: Reason
+          type: string
+          required: false
+          description: Why you propose this run, in a sentence. The person reads it
+            before approving.
+    - key: suggest_answer
+      name: Suggest an answer to a machine's question
+      function: mcp-suggest-answer-fn
+      actionVerb: UPDATE
+      description: Suggests an answer to the question a machine asks on a work item,
+        with your reason from the run's results. The machine gets it only once a
+        person approves it in Jira. Help requests need a person's hands, not this.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The work item whose machine is asking, such as PLAT-12.
+        answer:
+          title: Answer
+          type: string
+          required: true
+          description: The answer, as the question asks for it (such as "A" or a value).
+        reason:
+          title: Reason
+          type: string
+          required: true
+          description: Why this answer, from the run's results (such as "Courant
+            number reached 6.87; it must stay below 1").
+        agentName:
+          title: Agent name
+          type: string
+          required: false
+          description: Your own name (such as "Claude Code"), shown as "<name> via MCP".
     - key: get_run_result
       name: Get a run's result
       function: mcp-get-run-result-fn
@@ -285,6 +323,8 @@ modules:
       handler: index.runOnMachineTool_
     - key: mcp-get-run-result-fn
       handler: index.getRunResultTool_
+    - key: mcp-suggest-answer-fn
+      handler: index.suggestAnswerTool_
   # Jira calls these for the agentConnector agents (A2A JSON-RPC).
   endpoint:
     - key: legion-refresh

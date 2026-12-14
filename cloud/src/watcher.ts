@@ -13,6 +13,7 @@ import { PRODUCT_NAME } from "./record.ts";
 import { useSavedJob } from "./savedjob.ts";
 import type { AppTokens } from "./tokens.ts";
 import type { Store } from "./store.ts";
+import type { AgentNote } from "./server.ts";
 
 export type AssignmentNotice = {
   tenantId: string;
@@ -36,6 +37,8 @@ export type WatcherOptions = {
   log?: Logger;
   /** Newest app token per site, so the record still gets written after a long run. */
   appTokens?: AppTokens;
+  /** The AI agent behind an approved assignment, if any (the same note Jira-started runs read). */
+  viaAgentFor?: (tenantId: string, issueKey: string, approver: string | undefined) => AgentNote | undefined;
 };
 
 const comment = (...paragraphs: string[]): Adf => ({
@@ -123,13 +126,14 @@ export class AssignmentWatcher {
           issueKey,
           comment(
             `❓ ${jobs.className(notice.classKey)} needs input: ${plain(update.question)}`,
-            `Reply with a comment on this work item to answer. (${PRODUCT_NAME})`,
+            `Answer in ${PRODUCT_NAME}'s panel on this work item, or reply with a comment. (${PRODUCT_NAME})`,
           ),
         )
         .catch((error) => this.log.warn({ error: String(error) }, "[watcher] question comment failed"));
     };
 
     const saved = useSavedJob(issue.savedJob, notice.classKey, (key) => jobs.className(key));
+    const note = requesterKind ? undefined : this.options.viaAgentFor?.(tenantId, issueKey, notice.actor.accountId ?? undefined);
     await jobs.start({
       tenantId,
       taskId: `legion-${crypto.randomUUID()}`,
@@ -140,10 +144,11 @@ export class AssignmentWatcher {
         description: issue.description,
         ...("job" in saved && saved.job ? { job: saved.job, values: saved.values } : {}),
       },
-      unitId: "unitId" in saved ? saved.unitId : null,
+      unitId: note?.unitId ?? ("unitId" in saved ? saved.unitId : null) ?? null,
       ...("mismatch" in saved ? { refusal: saved.mismatch } : {}),
       requestedBy: notice.actor.accountId,
-      viaAgent: null,
+      viaAgent: note?.agentName ?? null,
+      actingFor: note?.actingFor ?? null,
       invocationType: "LEGION_TRIGGER",
       requesterKind,
       requesterName: requesterKind ? notice.actor.displayName : null,

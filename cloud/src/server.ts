@@ -71,7 +71,12 @@ const agentCard = (name: string): AgentCard =>
  * Short-lived notes from the Forge app: "agent X is assigning issue K for user U"
  * (optionally "on unit N", when the person asked for a specific machine).
  */
-export type AgentNote = { agentName: string; unitId?: string };
+export type AgentNote = {
+  agentName: string;
+  unitId?: string;
+  /** The person an agent proposed the run for (MCP); the approver is the person who assigns it. */
+  actingFor?: string;
+};
 export class AgentAssignments {
   private notes = new Map<string, AgentNote & { approver: string; expires: number }>();
   private ttlMs: number;
@@ -88,7 +93,7 @@ export class AgentAssignments {
     if (!note || note.expires < now) return undefined;
     if (approver && note.approver !== approver) return undefined;
     this.notes.delete(key);
-    return { agentName: note.agentName, unitId: note.unitId };
+    return { agentName: note.agentName, unitId: note.unitId, ...(note.actingFor ? { actingFor: note.actingFor } : {}) };
   }
 }
 
@@ -218,6 +223,7 @@ export function createServer(options: ServerOptions): Express {
       issueKey?: unknown;
       agentName?: unknown;
       approverAccountId?: unknown;
+      actingForAccountId?: unknown;
       classKey?: unknown;
       unit?: unknown;
     };
@@ -243,7 +249,14 @@ export function createServer(options: ServerOptions): Express {
       }
       unitId = unit.unitId;
     }
-    assignments.announce(creds.tenantId, body.issueKey, { agentName: body.agentName.slice(0, 60), unitId }, approver);
+    const actingFor =
+      typeof body.actingForAccountId === "string" && accountIdPattern.test(body.actingForAccountId) ? body.actingForAccountId : undefined;
+    assignments.announce(
+      creds.tenantId,
+      body.issueKey,
+      { agentName: body.agentName.slice(0, 60), unitId, ...(actingFor ? { actingFor } : {}) },
+      approver,
+    );
     response.status(204).end();
   });
 
@@ -376,7 +389,7 @@ export function createServer(options: ServerOptions): Express {
     const latest = store.runsForIssueSince(tenantId, issueKey, "1970-01-01")[0];
     const live = jobs.liveState(tenantId, issueKey);
     const unit = latest?.unitId ? store.unit(tenantId, latest.unitId) : undefined;
-    const steps = latest ? store.runEvents(latest.id).filter((event) => ["job", "progress", "ask", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
+    const steps = latest ? store.runEvents(latest.id).filter((event) => ["job", "progress", "ask", "suggest", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
     // detail: the whole step log, for agents (MCP get_run_result) that need to read why a run failed.
     const detail = (request.body ?? {}).detail === true;
     response.json({
@@ -399,6 +412,10 @@ export function createServer(options: ServerOptions): Express {
             saving: jobs.isWriting(tenantId, issueKey),
             queued: live?.queued ?? false,
             question: live?.question ?? null,
+            // An AI agent's pick for that question, waiting for a person's approval.
+            suggestion: live?.suggestion
+              ? { agentName: live.suggestion.agentName, answer: live.suggestion.answer, reason: live.suggestion.reason, at: live.suggestion.at }
+              : null,
             help: live?.help ?? null,
             startedAt: latest.startedAt,
             endedAt: latest.endedAt,
@@ -476,6 +493,59 @@ export function createServer(options: ServerOptions): Express {
       return;
     }
     const result = jobs.answerFromComment(creds.tenantId, issueKey, authorAccountId, text.trim().slice(0, 4000) || "(empty reply)");
+    response.json({ result });
+  });
+
+  // An AI agent (MCP suggest_answer) picks an answer to the machine's question.
+  // It is only a suggestion: the machine gets it when a person approves it.
+  app.post("/forge/suggest-answer", auth, express.json({ limit: "64kb" }), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { issueKey, agentName, answer, reason, actingForAccountId } = body;
+    if (
+      !creds.tenantId ||
+      typeof issueKey !== "string" ||
+      !issueKeyPattern.test(issueKey) ||
+      typeof agentName !== "string" ||
+      !agentName.trim() ||
+      typeof answer !== "string" ||
+      !answer.trim() ||
+      (actingForAccountId !== undefined && actingForAccountId !== null && (typeof actingForAccountId !== "string" || !accountIdPattern.test(actingForAccountId)))
+    ) {
+      response.status(400).json({ error: "tenant, issueKey, agentName and answer are required" });
+      return;
+    }
+    const result = jobs.suggestAnswer(creds.tenantId, issueKey, {
+      agentName: agentName.trim().slice(0, 60),
+      actingFor: (actingForAccountId as string | undefined) ?? null,
+      actingForName: optionalText(body.actingForName, 80),
+      answer: answer.trim().slice(0, 500),
+      reason: typeof reason === "string" ? reason.trim().slice(0, 1000) : "",
+    });
+    response.json(result);
+  });
+
+  // A person answers in Legion's panel: their own answer, or an agent's suggestion approved.
+  app.post("/forge/answer", auth, express.json({ limit: "64kb" }), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const { issueKey, actorAccountId } = body;
+    if (
+      !creds.tenantId ||
+      typeof issueKey !== "string" ||
+      !issueKeyPattern.test(issueKey) ||
+      typeof actorAccountId !== "string" ||
+      !accountIdPattern.test(actorAccountId) ||
+      (body.approveSuggestion !== true && (typeof body.text !== "string" || !body.text.trim()))
+    ) {
+      response.status(400).json({ error: "tenant, issueKey, actorAccountId and an answer are required" });
+      return;
+    }
+    const result = jobs.answerFromPanel(creds.tenantId, issueKey, {
+      accountId: actorAccountId,
+      name: optionalText(body.actorName, 80),
+      ...(body.approveSuggestion === true ? { approveSuggestion: true } : { text: (body.text as string).slice(0, 4000) }),
+    });
     response.json({ result });
   });
 

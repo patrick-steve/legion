@@ -2,8 +2,8 @@
 import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
 import ResolverModule from "@forge/resolver";
 import { assignToMachine, listMachines } from "./machines.js";
-import { getRunResultTool, listMachinesTool, runOnMachineTool } from "./mcp.js";
-import { assignMachine, clearJob, loadPanel, saveJob } from "./panel.js";
+import { getRunResultTool, listMachinesTool, runOnMachineTool, suggestAnswerTool } from "./mcp.js";
+import { answerQuestion, approveRun, assignMachine, clearJob, declineRun, loadPanel, saveJob } from "./panel.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
 
 // @forge/resolver is CommonJS; under "type": "module" the default import is the
@@ -85,7 +85,10 @@ const tool = (name, run) => async (payload, context) => {
 };
 export const listMachinesTool_ = tool("list_machines", () => listMachinesTool({ cloud }));
 export const runOnMachineTool_ = tool("run_on_machine", (payload, context) =>
-  runOnMachineTool(payload, { jira: jiraClient(true), cloud, accountId: accountOf(payload, context) }),
+  runOnMachineTool(payload, { jira: jiraClient(true), appJira: jiraClient(false), cloud, accountId: accountOf(payload, context) }),
+);
+export const suggestAnswerTool_ = tool("suggest_answer", (payload, context) =>
+  suggestAnswerTool(payload, { jira: jiraClient(true), appJira: jiraClient(false), cloud, accountId: accountOf(payload, context) }),
 );
 export const getRunResultTool_ = tool("get_run_result", (payload) => getRunResultTool(payload, { jira: jiraClient(true), jiraText, cloud }));
 
@@ -122,4 +125,12 @@ panel.define("saveJob", ({ payload, context }) =>
 );
 panel.define("clearJob", ({ context }) => clearJob(issueOf(context), { jira: jiraClient(true) }));
 panel.define("assign", ({ payload, context }) => assignMachine(issueOf(context), payload?.classKey, { jira: jiraClient(true) }));
+// An AI agent's proposed run, and its suggested answers, wait for a person here.
+panel.define("approveRun", ({ context }) => approveRun(issueOf(context), { jira: jiraClient(true), cloud, accountId: context?.accountId }));
+panel.define("declineRun", ({ context }) =>
+  declineRun(issueOf(context), { jira: jiraClient(true), appJira: jiraClient(false), accountId: context?.accountId }),
+);
+panel.define("answer", ({ payload, context }) =>
+  answerQuestion(issueOf(context), payload ?? {}, { jira: jiraClient(true), cloud, accountId: context?.accountId }),
+);
 export const panelResolver = panel.getDefinitions();

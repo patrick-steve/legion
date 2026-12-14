@@ -40,6 +40,8 @@ function fakeJira() {
       const key = decodeURIComponent(path.split("/")[5]?.split("?")[0] ?? "");
       const summaries: Record<string, string> = {
         "PLAT-2": "Calibrate the sensor [ask]",
+        "PLAT-62": "Calibrate the sensor [ask]",
+        "PLAT-63": "Calibrate the sensor [ask]",
         "PLAT-3": "Stress test [fault]",
         "SIM-3": "Mesh study, run on cfd-02 please",
         "SIM-4": "Second mesh study",
@@ -550,6 +552,99 @@ test("admins see machines from the admin endpoints", async (t) => {
   ).json()) as { classes: { key: string; units: { unitId: string; state: string }[] }[] };
   const rig = overview.classes.find((entry) => entry.key === "test-rig");
   assert.deepEqual(rig?.units.map((unit) => [unit.unitId, unit.state]), [["rig-01", "ready"]]);
+});
+
+// --- "Agents propose. People approve." (user decision, 14 Dec 2026) ---------------
+
+test("an agent's proposed run, approved by a person: the record names who proposed it and who approved it", async (t) => {
+  const fixture = await setup(t);
+  // Legion's panel announces the proposal as the person clicking Approve (user-2).
+  const announce = await fetch(`${fixture.baseUrl}/forge/agent-assignment`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-test-user": "user-2" },
+    body: JSON.stringify({ issueKey: "PLAT-60", agentName: "Claude Code via MCP", actingForAccountId: "user-1" }),
+  });
+  assert.equal(announce.status, 204);
+  const result = await send(fixture, { issueKey: "PLAT-60", user: "user-2" });
+  assert.equal(result.states.at(-1), "COMPLETED");
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-60");
+  assert.match(
+    record ?? "",
+    /"Proposed by: ".*"Claude Code via MCP \(AI agent\), acting for "\},\{"type":"mention","attrs":\{"id":"user-1"\}\},\{"type":"text","text":" · approved by "\},\{"type":"mention","attrs":\{"id":"user-2"\}\}/,
+  );
+  assert.equal(fixture.legion.store.runsForIssueSince(TENANT, "PLAT-60", "1970")[0]?.actingFor, "user-1");
+});
+
+test("a run an agent proposed never starts until a person approves it, by any route", async (t) => {
+  const fixture = await laptop(t);
+  fixture.jira.savedJobs["PLAT-61"] = {
+    classKey: "computer",
+    job: "benchmark",
+    values: { seconds: 1, threads: 1 },
+    unitId: null,
+    proposal: { agentName: "Claude Code via MCP", status: "pending" },
+  };
+  const early = await send(fixture, { classKey: "computer", issueKey: "PLAT-61" });
+  assert.equal(early.states.at(-1), "REJECTED");
+  assert.ok(
+    early.texts.includes(
+      "Refused: Claude Code via MCP (AI agent) proposed this run and it is waiting for a person's approval. Approve or decline it in Legion's panel on this work item. Nothing ran.",
+    ),
+    early.texts.join(" | "),
+  );
+  (fixture.jira.savedJobs["PLAT-61"] as any).proposal.status = "approved";
+  const approved = await send(fixture, { classKey: "computer", issueKey: "PLAT-61" });
+  assert.equal(approved.states.at(-1), "COMPLETED", approved.texts.join(" | "));
+});
+
+test("an agent suggests an answer to the machine's question; the machine gets it only when a person approves", async (t) => {
+  const fixture = await setup(t);
+  assert.deepEqual(
+    await post(fixture, "/forge/suggest-answer", { issueKey: "PLAT-62", agentName: "Claude Code via MCP", answer: "B" }),
+    { ok: false, reason: "not-waiting" },
+    "nothing to answer yet",
+  );
+  const first = await send(fixture, { issueKey: "PLAT-62" });
+  assert.equal(first.states.at(-1), "INPUT_REQUIRED");
+
+  const suggested = await post(fixture, "/forge/suggest-answer", {
+    issueKey: "PLAT-62",
+    agentName: "Claude Code via MCP",
+    answer: "B",
+    reason: "B is the thorough setting, and the last fast run drifted.",
+    actingForAccountId: "user-1",
+    actingForName: "Pat",
+  });
+  assert.equal(suggested.ok, true);
+  assert.match(suggested.question, /Which setting/);
+  const panel = await post(fixture, "/forge/panel", { issueKey: "PLAT-62" });
+  assert.equal(panel.run.suggestion.answer, "B");
+  assert.equal(panel.run.suggestion.agentName, "Claude Code via MCP");
+  assert.equal(fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-62")?.waiting, true, "a suggestion alone answers nothing");
+
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-62", actorAccountId: "user-2", actorName: "Sam", approveSuggestion: true }), {
+    result: "answered",
+  });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-62", "1970")[0]?.outcome === "completed");
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-62");
+  assert.match(record ?? "", /Suggested by Claude Code via MCP \(AI agent\), acting for Pat: B\. Reason: B is the thorough setting/);
+  assert.match(record ?? "", /Answer: B \(suggested by Claude Code via MCP \(AI agent\), approved by Sam\)/);
+});
+
+test("a person answers in Legion's panel on any run, in their own words", async (t) => {
+  const fixture = await setup(t);
+  const first = await send(fixture, { issueKey: "PLAT-63" });
+  assert.equal(first.states.at(-1), "INPUT_REQUIRED");
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", approveSuggestion: true }), {
+    result: "no-suggestion",
+  });
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", actorName: "Sam", text: "A" }), { result: "answered" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-63", "1970")[0]?.outcome === "completed");
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "PLAT-63")[0] ?? "", /Answer: A \(from Sam\)/);
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", text: "A" }), { result: "not-waiting" });
 });
 
 const assigned = (fixture: Fixture, body: Record<string, unknown>) =>

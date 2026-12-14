@@ -41,7 +41,7 @@ export async function loadPanel(issueKey, { jira, cloud }) {
  * Checks the job against the owner's limits (in Legion Cloud), then saves it on
  * the work item as the person, so only people who can edit it can set its job.
  */
-export async function saveJob(issueKey, input, { jira, cloud, accountId }) {
+export async function saveJob(issueKey, input, { jira, cloud, accountId, proposal }) {
   if (!ISSUE_KEY.test(issueKey ?? "")) return { ok: false, message: "No work item." };
   const machineClass = MACHINE_CLASSES.find((c) => c.key === input?.classKey);
   if (!machineClass) return { ok: false, message: "Pick a machine type." };
@@ -61,6 +61,8 @@ export async function saveJob(issueKey, input, { jira, cloud, accountId }) {
     unitId,
     savedBy: accountId ?? null,
     savedAt: new Date().toISOString(),
+    // An AI agent's proposal waits here for a person's Approve (see approveRun).
+    ...(proposal ? { proposal: { ...proposal, sentence: check.sentence, status: "pending" } } : {}),
   };
   const put = await jira("PUT", `/rest/api/3/issue/${q(issueKey)}/properties/${SAVED_JOB_PROPERTY}`, saved);
   if (put.status === 403 || put.status === 404) return { ok: false, message: `You can't edit ${issueKey}, so you can't set its job.` };
@@ -102,4 +104,125 @@ export async function assignMachine(issueKey, classKey, { jira }) {
     ok: true,
     message: `${again ? "Running it again on" : "Assigned to"} ${machineClass.name}. Progress shows here and in the work item's agent panel.`,
   };
+}
+
+// --- "Agents propose. People approve." (user decision, 14 Dec 2026) ------------
+// A coding agent over MCP never assigns a machine itself: its run is saved on the
+// work item as a proposal, and a person approves or declines it in this panel.
+// Approving assigns the work item as that person, so Jira's own permissions and
+// the machine's operator list apply to them, and the run record reads
+// "Proposed by <agent> (AI agent), acting for <person> · approved by <person>".
+
+async function readSaved(issueKey, jira) {
+  const response = await jira("GET", `/rest/api/3/issue/${q(issueKey)}/properties/${SAVED_JOB_PROPERTY}`);
+  if (response.status === 404) return { missing: true };
+  if (response.status >= 300) return { error: `You can't see ${issueKey}.` };
+  const value = response.body?.value;
+  return isObject(value) ? { saved: value } : { missing: true };
+}
+
+/** The person's own name, for the run's steps and comments. */
+export async function myName(jira) {
+  try {
+    const me = await jira("GET", "/rest/api/3/myself");
+    return typeof me.body?.displayName === "string" ? me.body.displayName : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A comment from Legion (as the app), so it never reads as the person's own answer. */
+export async function postNote(issueKey, paragraphs, appJira) {
+  if (!appJira) return;
+  const content = paragraphs.map((parts) => ({
+    type: "paragraph",
+    content: parts.map((part) => (typeof part === "string" ? { type: "text", text: part } : { type: "mention", attrs: { id: part.mention } })),
+  }));
+  try {
+    await appJira("POST", `/rest/api/3/issue/${q(issueKey)}/comment`, { body: { type: "doc", version: 1, content } });
+  } catch {
+    // The proposal itself is on the work item; the comment only notifies.
+  }
+}
+
+export async function approveRun(issueKey, { jira, cloud, accountId }) {
+  if (!ISSUE_KEY.test(issueKey ?? "")) return { ok: false, message: "No work item." };
+  const read = await readSaved(issueKey, jira);
+  if (read.error) return { ok: false, message: read.error };
+  const saved = read.saved;
+  const proposal = saved?.proposal;
+  if (!proposal || proposal.status !== "pending") return { ok: false, message: "There's no run waiting for approval on this work item." };
+  if (!accountId) return { ok: false, message: "Legion couldn't tell who is approving. Reload the page and try again." };
+
+  // The owner's limits may have changed since the agent proposed it.
+  const check = await cloud("/forge/job-check", { classKey: saved.classKey, job: saved.job, values: Object.fromEntries(Object.entries(saved.values ?? {}).map(([k, v]) => [k, String(v)])), unitId: saved.unitId ?? null });
+  if (!check?.ok) return { ok: false, message: check?.message ?? "Legion couldn't check that job." };
+
+  try {
+    await cloud("/forge/agent-assignment", {
+      issueKey,
+      agentName: proposal.agentName,
+      approverAccountId: accountId,
+      ...(proposal.actingFor ? { actingForAccountId: proposal.actingFor } : {}),
+      ...(saved.unitId ? { classKey: saved.classKey, unit: saved.unitId } : {}),
+    });
+  } catch {
+    return { ok: false, message: "Legion couldn't record who proposed this run, so nothing was assigned. Try again in a minute." };
+  }
+  // Marked approved first: Legion Cloud refuses to start a run whose proposal is still pending.
+  const property = `/rest/api/3/issue/${q(issueKey)}/properties/${SAVED_JOB_PROPERTY}`;
+  const approved = { ...saved, proposal: { ...proposal, status: "approved", decidedBy: accountId, decidedAt: new Date().toISOString() } };
+  const put = await jira("PUT", property, approved);
+  if (put.status === 403 || put.status === 404) return { ok: false, message: `You can't edit ${issueKey}, so you can't approve its run.` };
+  if (put.status >= 300) return { ok: false, message: `Jira didn't save the approval (${put.status}). Try again.` };
+  const assigned = await assignMachine(issueKey, saved.classKey, { jira });
+  if (!assigned.ok) {
+    await jira("PUT", property, saved); // still waiting for approval
+    return assigned;
+  }
+  return { ok: true, message: `Approved. ${assigned.message}` };
+}
+
+export async function declineRun(issueKey, { jira, accountId, appJira }) {
+  if (!ISSUE_KEY.test(issueKey ?? "")) return { ok: false, message: "No work item." };
+  const read = await readSaved(issueKey, jira);
+  if (read.error) return { ok: false, message: read.error };
+  const saved = read.saved;
+  const proposal = saved?.proposal;
+  if (!proposal || proposal.status !== "pending") return { ok: false, message: "There's no run waiting for approval on this work item." };
+  const declined = { ...saved, proposal: { ...proposal, status: "declined", decidedBy: accountId ?? null, decidedAt: new Date().toISOString() } };
+  const put = await jira("PUT", `/rest/api/3/issue/${q(issueKey)}/properties/${SAVED_JOB_PROPERTY}`, declined);
+  if (put.status === 403 || put.status === 404) return { ok: false, message: `You can't edit ${issueKey}, so you can't decline its run.` };
+  if (put.status >= 300) return { ok: false, message: `Jira didn't save that (${put.status}). Try again.` };
+  const name = (await myName(jira)) ?? "A person";
+  await postNote(issueKey, [[`${name} declined the run ${proposal.agentName} (AI agent) proposed. Nothing ran.`]], appJira);
+  return { ok: true, message: "Declined. Nothing ran." };
+}
+
+/** A person answers the machine's question here: their own words, or an agent's suggestion approved. */
+export async function answerQuestion(issueKey, input, { jira, cloud, accountId }) {
+  if (!ISSUE_KEY.test(issueKey ?? "")) return { ok: false, message: "No work item." };
+  if (!accountId) return { ok: false, message: "Legion couldn't tell who is answering. Reload the page and try again." };
+  const approve = input?.approveSuggestion === true;
+  const text = typeof input?.text === "string" ? input.text.trim().slice(0, 4000) : "";
+  if (!approve && !text) return { ok: false, message: "Type an answer first." };
+  // Only someone who can see the work item answers its machine.
+  const visible = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=summary`);
+  if (visible.status >= 300) return { ok: false, message: `You can't see ${issueKey}.` };
+  const result = await cloud("/forge/answer", {
+    issueKey,
+    actorAccountId: accountId,
+    actorName: await myName(jira),
+    ...(approve ? { approveSuggestion: true } : { text }),
+  });
+  switch (result?.result) {
+    case "answered":
+      return { ok: true, message: "Sent to the machine. It carries on now." };
+    case "not-permitted":
+      return { ok: false, message: "Only the machine's listed operators can answer it." };
+    case "no-suggestion":
+      return { ok: false, message: "That suggestion is gone. Answer it yourself instead." };
+    default:
+      return { ok: false, message: "The machine isn't waiting for an answer any more." };
+  }
 }

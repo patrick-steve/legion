@@ -38,6 +38,8 @@ export type StartInput = {
   request: JobRequest;
   requestedBy: string | null;
   viaAgent: string | null;
+  /** The person an AI agent proposed the run for, when requestedBy approved it. */
+  actingFor?: string | null;
   invocationType: string | null;
   /** Set when an automation rule or another app assigned it (not a person). */
   requesterKind?: "automation" | "app" | null;
@@ -68,10 +70,15 @@ type Job = {
   wantUnitId?: string;
   waiting: boolean;
   question?: string;
+  /** An AI agent's pick for the question, waiting for a person to approve it. */
+  suggestion?: Suggestion;
   answerByComment: boolean;
   /** The open help request, while the machine waits for a person. */
   help?: { step: string; issueKey: string | null };
 };
+
+/** An AI agent's answer to a machine's question. It goes to the machine only when a person approves it. */
+export type Suggestion = { agentName: string; actingFor: string | null; answer: string; reason: string; at: string };
 
 /** A help request closed this way means "not done": the job stops instead of carrying on. */
 const NOT_DONE = /won'?t|wont|declin|cancel|reject|duplicate|cannot|can'?t|abandon/i;
@@ -160,6 +167,7 @@ export class JobManager {
       unitId: null,
       requestedBy: input.requestedBy,
       viaAgent: input.viaAgent,
+      actingFor: input.actingFor ?? null,
       invocationType: input.invocationType,
       startedAt: this.now().toISOString(),
       endedAt: null,
@@ -277,6 +285,66 @@ export class JobManager {
   }
 
   /**
+   * An AI agent suggests an answer to the machine's question ("Agents propose.
+   * People approve."). Nothing reaches the machine until a person approves it
+   * (answerFromPanel) or gives their own answer.
+   */
+  suggestAnswer(
+    tenantId: string,
+    issueKey: string,
+    input: { agentName: string; actingFor: string | null; actingForName?: string | null; answer: string; reason: string },
+  ): { ok: true; question: string } | { ok: false; reason: "not-waiting" } {
+    const job = this.waitingJob(tenantId, issueKey);
+    if (!job) return { ok: false, reason: "not-waiting" };
+    job.suggestion = {
+      agentName: input.agentName,
+      actingFor: input.actingFor,
+      answer: input.answer,
+      reason: input.reason,
+      at: this.now().toISOString(),
+    };
+    const forWhom = input.actingForName ? `, acting for ${input.actingForName}` : "";
+    this.event(
+      job.runId,
+      "suggest",
+      `Suggested by ${input.agentName} (AI agent)${forWhom}: ${input.answer}${input.reason ? `. Reason: ${input.reason}` : ""}. Waiting for a person to approve.`,
+    );
+    return { ok: true, question: job.question ?? "" };
+  }
+
+  /**
+   * A person answers the machine's question in Legion's panel: their own answer,
+   * or the AI agent's suggestion, approved. Works for every run, whoever started it.
+   */
+  answerFromPanel(
+    tenantId: string,
+    issueKey: string,
+    input: { accountId: string; name?: string | null; text?: string; approveSuggestion?: boolean },
+  ): "answered" | "not-waiting" | "not-permitted" | "no-suggestion" {
+    const job = this.waitingJob(tenantId, issueKey);
+    if (!job) return "not-waiting";
+    const operators = this.store.operators(tenantId, job.classKey);
+    if (operators.length && !operators.includes(input.accountId)) return "not-permitted";
+    const who = input.name || "a person";
+    if (input.approveSuggestion) {
+      const suggestion = job.suggestion;
+      if (!suggestion) return "no-suggestion";
+      return this.answer(job.runId, suggestion.answer, `suggested by ${suggestion.agentName} (AI agent), approved by ${who}`)
+        ? "answered"
+        : "not-waiting";
+    }
+    const text = input.text?.trim();
+    if (!text) return "not-waiting";
+    return this.answer(job.runId, text, `from ${who}`) ? "answered" : "not-waiting";
+  }
+
+  private waitingJob(tenantId: string, issueKey: string): Job | undefined {
+    return [...this.jobs.values()].find(
+      (candidate) => candidate.tenantId === tenantId && candidate.request.issueKey === issueKey && candidate.waiting && Boolean(candidate.unitId),
+    );
+  }
+
+  /**
    * The early check on a job and its values, against the limits each unit's
    * connector announced. Refuses only when no unit could take it. The Bridge
    * checks again before running (it is the real guard); this check means a
@@ -360,7 +428,14 @@ export class JobManager {
 
   /** What a work item's live run is doing right now, for the panel on the work item. */
   liveState(tenantId: string, issueKey: string):
-    | { runId: string; queued: boolean; unitId: string | null; question: string | null; help: { step: string; issueKey: string | null } | null }
+    | {
+        runId: string;
+        queued: boolean;
+        unitId: string | null;
+        question: string | null;
+        suggestion: Suggestion | null;
+        help: { step: string; issueKey: string | null } | null;
+      }
     | undefined {
     for (const job of this.jobs.values())
       if (job.tenantId === tenantId && job.request.issueKey === issueKey)
@@ -369,6 +444,7 @@ export class JobManager {
           queued: !job.unitId,
           unitId: job.unitId ?? null,
           question: job.waiting ? (job.question ?? null) : null,
+          suggestion: job.waiting && job.suggestion ? { ...job.suggestion } : null,
           help: job.help ? { ...job.help } : null,
         };
     return undefined;
@@ -462,6 +538,7 @@ export class JobManager {
       case "ask":
         job.waiting = true;
         job.question = event.question;
+        job.suggestion = undefined; // a new question: an older suggestion doesn't answer it
         this.store.updateRun(job.runId, { outcome: "waiting-for-input" });
         this.event(job.runId, "ask", `Asked: ${event.question}`);
         job.sink(event);
@@ -677,13 +754,14 @@ export class JobManager {
   }
 
   // --- answers, cancel, disconnects -------------------------------------------
-  answer(runId: string, text: string): boolean {
+  answer(runId: string, text: string, how?: string): boolean {
     const job = this.jobs.get(runId);
     if (!job || !job.waiting || !job.unitId) return false;
     job.waiting = false;
     job.question = undefined;
+    job.suggestion = undefined;
     this.store.updateRun(runId, { outcome: "running" });
-    this.event(runId, "answer", `Answer: ${text}`);
+    this.event(runId, "answer", `Answer: ${text}${how ? ` (${how})` : ""}`);
     return this.link.send(job.tenantId, job.unitId, { type: "job-answer", jobId: runId, text });
   }
 

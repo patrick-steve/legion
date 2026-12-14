@@ -50,7 +50,15 @@ export function createLegion(options: LegionOptions): Legion {
   hub.bindJobs(jobs);
   const assignments = new AgentAssignments();
   const appTokens = new AppTokens();
-  const watcher = new AssignmentWatcher({ store, jobs, jiraFetch: options.jiraFetch, graceMs: options.watcherGraceMs, log, appTokens });
+  const watcher = new AssignmentWatcher({
+    store,
+    jobs,
+    jiraFetch: options.jiraFetch,
+    graceMs: options.watcherGraceMs,
+    log,
+    appTokens,
+    viaAgentFor: (tenantId, issueKey, approver) => assignments.take(tenantId, issueKey, approver),
+  });
   const app = createServer({
     appId: options.appId,
     store,

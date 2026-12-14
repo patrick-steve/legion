@@ -17,6 +17,7 @@ import ForgeReconciler, {
   Select,
   Spinner,
   Stack,
+  Strong,
   Text,
   Textfield,
 } from "@forge/react";
@@ -69,7 +70,64 @@ function limitText(spec) {
   return parts.join(" ");
 }
 
-function RunCard({ run }) {
+/**
+ * The machine's question, answered here by a person: an AI agent's suggestion
+ * (approve it) or their own answer. "Agents propose. People approve."
+ */
+function Question({ run, busy, onAnswer }) {
+  const [text, setText] = useState("");
+  const suggestion = run.suggestion;
+  return (
+    <SectionMessage appearance="information" title="The machine is asking">
+      <Text>{run.question}</Text>
+      {suggestion && (
+        <Stack space="space.050">
+          <Text>
+            <Strong>{suggestion.agentName} (AI agent) suggests: {suggestion.answer}</Strong>
+          </Text>
+          {suggestion.reason && <Text>Reason: {suggestion.reason}</Text>}
+          <Inline>
+            <Button appearance="primary" isDisabled={busy} onClick={() => onAnswer({ approveSuggestion: true })}>
+              Approve answer {suggestion.answer.length <= 12 ? suggestion.answer : ""}
+            </Button>
+          </Inline>
+        </Stack>
+      )}
+      <Box>
+        <Label labelFor="legion-answer">{suggestion ? "Or your own answer" : "Your answer"}</Label>
+        <Textfield id="legion-answer" defaultValue="" onChange={(event) => setText(event.target.value)} />
+      </Box>
+      <Inline>
+        <Button isDisabled={busy || !text.trim()} onClick={() => onAnswer({ text })}>
+          Send answer
+        </Button>
+      </Inline>
+    </SectionMessage>
+  );
+}
+
+/** An AI agent's proposed run, waiting for a person's Approve. */
+function Proposal({ proposal, busy, onApprove, onDecline }) {
+  return (
+    <SectionMessage appearance="discovery" title={`${proposal.agentName} wants to run this`}>
+      <Text>
+        {proposal.agentName} (AI agent), acting for {proposal.actingForName ?? "a person"}, proposes: {proposal.sentence}
+      </Text>
+      {proposal.reason && <Text>Reason: {proposal.reason}</Text>}
+      <Text>Nothing runs until a person approves it.</Text>
+      <ButtonGroup>
+        <Button appearance="primary" isDisabled={busy} onClick={onApprove}>
+          Approve and run
+        </Button>
+        <Button isDisabled={busy} onClick={onDecline}>
+          Decline
+        </Button>
+      </ButtonGroup>
+    </SectionMessage>
+  );
+}
+
+function RunCard({ run, busy, onAnswer }) {
   const state = runState(run);
   // The name people use, then the id once (for JQL and logs).
   const where = run.unit ? `${run.unit.label} · ${run.unit.unitId}` : run.className;
@@ -91,12 +149,7 @@ function RunCard({ run }) {
           )}
         </SectionMessage>
       )}
-      {run.question && (
-        <SectionMessage appearance="information" title="The machine is asking">
-          <Text>{run.question}</Text>
-          <Text>Answer in the work item's agent panel, or in a comment.</Text>
-        </SectionMessage>
-      )}
+      {run.question && <Question run={run} busy={busy} onAnswer={onAnswer} />}
       {run.live && !run.help && !run.question && run.lastStep && <Text>{run.lastStep}</Text>}
       {!run.live && run.summary && <Text>{run.summary}</Text>}
       {run.repairIssueKey && run.unit?.state === "out-of-service" && (
@@ -222,6 +275,23 @@ function App() {
     }
   };
 
+  // A person's decision on an AI agent's proposal or suggestion.
+  const decide = async (call, payload, startsRun) => {
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const outcome = await invoke(call, payload);
+      setNotice(outcome);
+      if (outcome.ok && startsRun) setStarting(Date.now());
+      await load();
+    } catch (reason) {
+      setNotice({ ok: false, message: String(reason?.message ?? reason) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const proposal = !live && saved?.proposal?.status === "pending" ? saved.proposal : undefined;
+
   const savedClass = saved ? panel.classes.find((c) => c.key === saved.classKey) : undefined;
   const savedJob = savedClass?.jobs.find((j) => j.id === saved?.job);
   const savedValues = saved
@@ -241,7 +311,15 @@ function App() {
           <Text>Starting on the machine…</Text>
         </Inline>
       )}
-      {panel.run && (!starting || started) && <RunCard run={panel.run} />}
+      {proposal && (
+        <Proposal
+          proposal={proposal}
+          busy={busy}
+          onApprove={() => decide("approveRun", {}, true)}
+          onDecline={() => decide("declineRun", {}, false)}
+        />
+      )}
+      {panel.run && (!starting || started) && <RunCard run={panel.run} busy={busy} onAnswer={(answer) => decide("answer", answer, false)} />}
 
       {notice && (
         <SectionMessage appearance={notice.ok ? "success" : "error"}>
@@ -258,7 +336,7 @@ function App() {
           </Text>
           {result?.ok && <Text>{result.sentence}</Text>}
           {result?.ok && result.missing?.length > 0 && <Text>It will ask for: {result.missing.join(", ")}.</Text>}
-          {!live && (
+          {!live && !proposal && (
             <ButtonGroup>
               <Button appearance="primary" isDisabled={busy || !savedClass || !savedJob} onClick={() => assign(saved.classKey)}>
                 {panel.assignee?.machineClass === saved.classKey ? "Run again" : `Assign to ${savedClass?.name ?? "the machine"}`}

@@ -33,6 +33,8 @@ export type Run = {
   unitId: string | null;
   requestedBy: string | null; // account id of the human behind the request
   viaAgent: string | null; // display name of the AI agent that assigned it, if any
+  /** The person an AI agent proposed the run for, when a person (requestedBy) approved it. */
+  actingFor?: string | null;
   /** Who assigned it when it was not a person: an automation rule or another app. */
   requesterKind?: "automation" | "app" | null;
   requesterName?: string | null; // display name for automation / app requesters
@@ -131,6 +133,7 @@ export class Store {
     for (const [name, type] of [
       ["requester_kind", "TEXT"],
       ["requester_name", "TEXT"],
+      ["acting_for", "TEXT"],
     ] as const)
       if (!columns.has(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
     // Protocol 2: each unit's connector id and its jobs (with their hard limits), as JSON.
@@ -296,8 +299,8 @@ export class Store {
       .prepare(
         `INSERT INTO runs (id, tenant_id, task_id, issue_key, class_key, unit_id, requested_by,
            via_agent, invocation_type, started_at, ended_at, outcome, summary, repair_issue_key,
-           requester_kind, requester_name)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           requester_kind, requester_name, acting_for)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         run.id,
@@ -316,6 +319,7 @@ export class Store {
         run.repairIssueKey,
         run.requesterKind ?? null,
         run.requesterName ?? null,
+        run.actingFor ?? null,
       );
   }
 
@@ -447,5 +451,6 @@ function toRun(row: Row): Run {
     repairIssueKey: str(row.repair_issue_key),
     requesterKind: (str(row.requester_kind) as Run["requesterKind"]) ?? null,
     requesterName: str(row.requester_name),
+    actingFor: str(row.acting_for),
   };
 }

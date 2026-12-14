@@ -1,5 +1,11 @@
 // Legion's tools for any coding agent, served through Atlassian's MCP server
-// (rovo:mcp in manifest.yml): list_machines, run_on_machine, get_run_result.
+// (rovo:mcp in manifest.yml): list_machines, run_on_machine, get_run_result,
+// suggest_answer.
+//
+// "Agents propose. People approve." (user decision, 14 Dec 2026): an agent's
+// run, and its answer to a machine's question, wait on the work item until a
+// person approves them in Legion's panel. Runs outside the owner's limits are
+// refused at once and never reach a person.
 //
 // They reuse the job form's code (panel.js), so an agent gets exactly what a
 // person gets in Jira: the same owner's limits, the same refusal sentences, the
@@ -13,7 +19,7 @@
 // `cloud(path, body)` — and are tested without Forge (test/mcp.test.js).
 
 import { MACHINE_CLASSES, machineClassFrom } from "./machines.js";
-import { assignMachine, saveJob } from "./panel.js";
+import { SAVED_JOB_PROPERTY, myName, postNote, saveJob } from "./panel.js";
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$/;
 const PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,49}$/;
@@ -153,7 +159,12 @@ async function siteUrl(jira) {
   }
 }
 
-export async function runOnMachineTool(payload, { jira, cloud, accountId }) {
+const agentLabel = (payload) =>
+  `${typeof payload?.agentName === "string" && payload.agentName.trim() ? payload.agentName.trim().slice(0, 40) : "An AI agent"} via MCP`;
+const reasonOf = (payload) => (typeof payload?.reason === "string" ? payload.reason.trim().slice(0, 1000) : "");
+const PANEL = "Legion's panel on this work item (Legion · Run on a machine, on the right)";
+
+export async function runOnMachineTool(payload, { jira, appJira, cloud, accountId }) {
   const fail = (message) => ({ ok: false, ran: false, message });
 
   const machineClass = machineClassFrom(payload?.machineType);
@@ -201,30 +212,82 @@ export async function runOnMachineTool(payload, { jira, cloud, accountId }) {
     created = true;
   }
 
-  const saved = await saveJob(issueKey, { classKey: machineClass.key, job: job.id, values, unitId }, { jira, cloud, accountId });
+  // Proposed, not run: the job waits on the work item for a person's Approve.
+  // The name is the agent's own label; the person it acts for is who connected it.
+  const agentName = agentLabel(payload);
+  const reason = reasonOf(payload);
+  const actingForName = await myName(jira);
+  const proposal = { agentName, actingFor: accountId ?? null, actingForName, reason, proposedAt: new Date().toISOString() };
+  const saved = await saveJob(issueKey, { classKey: machineClass.key, job: job.id, values, unitId }, { jira, cloud, accountId, proposal });
   if (!saved.ok) return fail(saved.message);
 
-  // The run record names the agent: "Claude Code via MCP (AI agent), acting for <person>".
-  // The name is the agent's own label; Jira's history shows the person it acts for.
-  const agent = typeof payload?.agentName === "string" && payload.agentName.trim() ? payload.agentName.trim().slice(0, 40) : "An AI agent";
-  try {
-    await cloud("/forge/agent-assignment", { issueKey, agentName: `${agent} via MCP`, approverAccountId: accountId ?? undefined });
-  } catch {
-    // Attribution is best effort; the run itself still names the person in Jira's history.
-  }
-
-  const assigned = await assignMachine(issueKey, machineClass.key, { jira });
-  if (!assigned.ok) return fail(assigned.message);
+  await postNote(
+    issueKey,
+    [
+      [`🤖 ${agentName} (AI agent), acting for `, ...(accountId ? [{ mention: accountId }] : [actingForName ?? "a person"]), `, proposes a run: ${saved.sentence}`],
+      ...(reason ? [[`Reason: ${reason}`]] : []),
+      [`Nothing runs until a person approves it in ${PANEL}.`],
+    ],
+    appJira,
+  );
   const base = await siteUrl(jira);
   return {
     ok: true,
-    ran: true,
+    ran: false,
+    status: "Waiting for approval",
     issueKey,
     ...(base ? { url: `${base}/browse/${issueKey}` } : {}),
     ...(created ? { createdWorkItem: true } : {}),
     job: saved.sentence,
-    message: `${assigned.message.split(".")[0]}.`,
-    next: `Call get_run_result with issueKey ${issueKey} every 15–30 seconds until finished is true.`,
+    message: `Proposed on ${issueKey}. Nothing runs until a person approves it in Jira. Tell the person and give them the link.`,
+    next: `Call get_run_result with issueKey ${issueKey} every 30–60 seconds: it says when a person approves or declines, then how the run goes. Don't propose it again meanwhile.`,
+  };
+}
+
+// --- suggest_answer ------------------------------------------------------------
+
+export async function suggestAnswerTool(payload, { jira, appJira, cloud, accountId }) {
+  const fail = (message) => ({ ok: false, message });
+  const issueKey = typeof payload?.issueKey === "string" ? payload.issueKey.trim().toUpperCase() : "";
+  if (!ISSUE_KEY.test(issueKey)) return fail("issueKey must be a work item key such as PLAT-12.");
+  const answer = typeof payload?.answer === "string" ? payload.answer.trim().slice(0, 500) : "";
+  if (!answer) return fail("Give the answer you suggest, such as A or a value.");
+  const reason = reasonOf(payload);
+  if (!reason) return fail("Give your reason, from the run's results: a person reads it before approving.");
+
+  const issue = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=summary`);
+  if (issue.status === 404 || issue.status === 403) return fail(`${issueKey} doesn't exist, or you can't see it.`);
+  if (issue.status >= 300) return fail(`Jira didn't return ${issueKey} (${issue.status}).`);
+
+  const agentName = agentLabel(payload);
+  const actingForName = await myName(jira);
+  const result = await cloud("/forge/suggest-answer", {
+    issueKey,
+    agentName,
+    answer,
+    reason,
+    ...(accountId ? { actingForAccountId: accountId } : {}),
+    actingForName,
+  });
+  if (!result?.ok) return fail(`The machine on ${issueKey} isn't waiting for an answer. Call get_run_result to see where the run is.`);
+  await postNote(
+    issueKey,
+    [
+      [`🤖 ${agentName} (AI agent), acting for `, ...(accountId ? [{ mention: accountId }] : [actingForName ?? "a person"]), `, suggests an answer to the machine's question: ${answer}`],
+      [`Reason: ${reason}`],
+      [`The machine gets it only when a person approves it in ${PANEL}, where they can also give their own answer.`],
+    ],
+    appJira,
+  );
+  const base = await siteUrl(jira);
+  return {
+    ok: true,
+    issueKey,
+    ...(base ? { url: `${base}/browse/${issueKey}` } : {}),
+    status: "Waiting for approval",
+    question: result.question,
+    message: "Suggested. The machine gets your answer only when a person approves it in Jira. Tell the person and give them the link.",
+    next: `Call get_run_result with issueKey ${issueKey} every 30–60 seconds.`,
   };
 }
 
@@ -235,13 +298,39 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
   if (!ISSUE_KEY.test(issueKey)) return { ok: false, message: "issueKey must be a work item key such as PLAT-12." };
 
   // Jira, as the person, decides whether they may see this work item at all.
-  const issue = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=attachment,summary`);
+  const issue = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=attachment,summary&properties=${SAVED_JOB_PROPERTY}`);
   if (issue.status === 404 || issue.status === 403) return { ok: false, message: `${issueKey} doesn't exist, or you can't see it.` };
   if (issue.status >= 300) return { ok: false, message: `Jira didn't return ${issueKey} (${issue.status}).` };
 
   const panel = await cloud("/forge/panel", { issueKey, detail: true });
-  const run = panel?.run;
-  if (!run) return { ok: true, issueKey, finished: false, message: `Nothing has run on ${issueKey} yet. Use run_on_machine to start a run.` };
+  const latest = panel?.run;
+  const base = await siteUrl(jira);
+  const link = base ? { url: `${base}/browse/${issueKey}` } : {};
+
+  // A proposal newer than the latest run is what this work item is waiting on.
+  const proposal = issue.body?.properties?.[SAVED_JOB_PROPERTY]?.proposal;
+  const proposedAt = Date.parse(proposal?.proposedAt ?? "");
+  const decidedAt = Date.parse(proposal?.decidedAt ?? "");
+  const runAfter = (time) => latest && Date.parse(latest.startedAt) >= time - 5000;
+  if (proposal && Number.isFinite(proposedAt) && !runAfter(proposedAt)) {
+    if (proposal.status === "pending")
+      return {
+        ok: true,
+        issueKey,
+        ...link,
+        finished: false,
+        status: "Waiting for approval",
+        job: proposal.sentence,
+        message: "Proposed and waiting for a person to approve it in Jira. Nothing has run.",
+        next: "Call get_run_result again in 30–60 seconds. Don't propose it again.",
+      };
+    if (proposal.status === "declined")
+      return { ok: true, issueKey, ...link, finished: true, status: "Declined", job: proposal.sentence, message: "A person declined this run. Nothing ran. Ask them what to change before proposing another." };
+    if (proposal.status === "approved" && Number.isFinite(decidedAt) && !runAfter(decidedAt))
+      return { ok: true, issueKey, ...link, finished: false, status: "Approved, starting", job: proposal.sentence, next: "Call get_run_result again in 15 seconds." };
+  }
+  const run = latest;
+  if (!run) return { ok: true, issueKey, finished: false, message: `Nothing has run on ${issueKey} yet. Use run_on_machine to propose a run.` };
 
   // Not finished until the machine's files and record are on the work item.
   const finished = !run.live && !run.saving && FINISHED.has(run.outcome);
@@ -268,11 +357,10 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
   }
 
   const status = run.queued ? "Queued" : (OUTCOME_WORDS[run.outcome] ?? run.outcome);
-  const base = await siteUrl(jira);
   return {
     ok: true,
     issueKey,
-    ...(base ? { url: `${base}/browse/${issueKey}` } : {}),
+    ...link,
     finished,
     status,
     machine: run.unit ? `${run.unit.label} (${run.unit.unitId}), a ${run.className}` : run.className,
@@ -280,8 +368,23 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
     startedAt: run.startedAt,
     ...(run.endedAt ? { endedAt: run.endedAt } : {}),
     ...(run.summary ? { result: run.summary } : {}),
-    ...(run.question ? { question: run.question, howToAnswer: "A person answers by commenting on the work item." } : {}),
-    ...(run.help ? { help: run.help } : {}),
+    ...(run.question
+      ? {
+          question: run.question,
+          ...(run.suggestion
+            ? {
+                suggestion: { answer: run.suggestion.answer, reason: run.suggestion.reason, by: run.suggestion.agentName },
+                howToAnswer: "A suggestion is waiting for a person to approve it in Jira. Don't suggest again unless the person asks.",
+              }
+            : {
+                howToAnswer:
+                  "A person answers in Jira. If the run's results show which answer is right, call suggest_answer with it and your reason; a person approves it before the machine gets it.",
+              }),
+        }
+      : {}),
+    ...(run.help
+      ? { help: { ...run.help, note: "This step needs a person's hands. Only a person can do it and mark it Done; tell them." } }
+      : {}),
     ...(run.repairIssueKey ? { repairWorkItem: run.repairIssueKey } : {}),
     steps: (run.steps ?? []).map((step) => `${step.at} ${step.text}`),
     attachments,
