@@ -148,7 +148,12 @@ test("the built-in openfoam connector loads, and says in one line what it will r
   assert.equal(job.values.reynolds?.max, 2000);
   assert.equal(
     describeJob(job, checkValues(job, { reynolds: 1000 }).values),
-    "run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s",
+    "run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s, with a 0.005 s time step",
+  );
+  // A value the job's sentence leaves out is still named, so a person approving sees every value.
+  assert.equal(
+    describeJob({ ...job, summary: job.summary!.replace(", with a {deltaT} s time step", "") }, checkValues(job, { reynolds: 1000, deltaT: 0.1 }).values),
+    "run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s, with time step 0.1 s",
   );
   // The over-limit line a judge sees (the Bridge's own words).
   assert.equal(

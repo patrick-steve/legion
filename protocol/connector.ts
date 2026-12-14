@@ -99,12 +99,20 @@ export const showValue = (value: JobValue) =>
  * "run Press test (Presses 50)". Starts with a verb, so it follows "<machine> will ".
  */
 export function describeJob(spec: JobSpec, values: JobValues): string {
-  if (spec.summary)
-    return spec.summary.replace(/\{([A-Za-z][A-Za-z0-9_-]*)(?::([^|{}]*)\|([^|{}]*))?\}/g, (whole, key: string, one?: string, many?: string) => {
+  if (spec.summary) {
+    const used = new Set<string>();
+    const text = spec.summary.replace(/\{([A-Za-z][A-Za-z0-9_-]*)(?::([^|{}]*)\|([^|{}]*))?\}/g, (whole, key: string, one?: string, many?: string) => {
       if (!(key in values)) return whole;
+      used.add(key);
       if (one !== undefined) return values[key] === 1 ? one : (many ?? "");
       return showValue(values[key]!);
     });
+    // Every value someone approves must be in the sentence, even one the summary leaves out.
+    const rest = Object.entries(spec.values)
+      .filter(([key]) => key in values && !used.has(key))
+      .map(([key, valueSpec]) => `${lowerFirst(nameOf(key, valueSpec))} ${showValue(values[key]!)}${valueSpec.unit ? ` ${valueSpec.unit}` : ""}`);
+    return rest.length ? `${text}, with ${rest.join(" and ")}` : text;
+  }
   const parts = Object.entries(spec.values)
     .filter(([key]) => key in values)
     .map(([key, valueSpec]) => `${nameOf(key, valueSpec)} ${showValue(values[key]!)}${valueSpec.unit ? ` ${valueSpec.unit}` : ""}`);
@@ -113,6 +121,8 @@ export function describeJob(spec: JobSpec, values: JobValues): string {
 }
 
 const nameOf = (key: string, spec: ValueSpec) => spec.label ?? key;
+/** "Time step" -> "time step", but "CPU threads" stays. */
+const lowerFirst = (text: string) => (/^[A-Z][a-z]/.test(text) ? text[0]!.toLowerCase() + text.slice(1) : text);
 
 /** "5–200", "at least 1 s", "one of: fast, thorough"; empty when anything goes. */
 export function describeLimit(spec: ValueSpec): string {

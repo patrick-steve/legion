@@ -107,12 +107,13 @@ function Question({ run, busy, onAnswer }) {
 }
 
 /** An AI agent's proposed run, waiting for a person's Approve. */
-function Proposal({ proposal, busy, onApprove, onDecline }) {
+function Proposal({ proposal, values, busy, onApprove, onDecline }) {
   return (
     <SectionMessage appearance="discovery" title={`${proposal.agentName} wants to run this`}>
       <Text>
         {proposal.agentName} (AI agent), acting for {proposal.actingForName ?? "a person"}, proposes: {proposal.sentence}
       </Text>
+      {values && <Text>Values set: {values}</Text>}
       {proposal.reason && <Text>Reason: {proposal.reason}</Text>}
       <Text>Nothing runs until a person approves it.</Text>
       <ButtonGroup>
@@ -314,6 +315,7 @@ function App() {
       {proposal && (
         <Proposal
           proposal={proposal}
+          values={savedValues}
           busy={busy}
           onApprove={() => decide("approveRun", {}, true)}
           onDecline={() => decide("declineRun", {}, false)}

@@ -10,7 +10,7 @@
       "id": "cavity",
       "label": "Lid-driven cavity flow",
       "description": "Solves the flow in a square cavity whose lid slides at 1 m/s (OpenFOAM icoFoam), then attaches a velocity plot and the residuals. If the time step is too large and the solution blows up, it asks whether to retry with a safer one.",
-      "summary": "run the lid-driven cavity flow at Reynolds number {reynolds} on a {mesh} × {mesh} grid to t = {endTime} s",
+      "summary": "run the lid-driven cavity flow at Reynolds number {reynolds} on a {mesh} × {mesh} grid to t = {endTime} s, with a {deltaT} s time step",
       "values": {
         "reynolds": { "type": "number", "label": "Reynolds number", "min": 1, "max": 2000, "default": 100, "help": "Laminar flow only: icoFoam is a laminar solver." },
         "mesh": { "type": "integer", "label": "Mesh", "unit": "cells per side", "min": 5, "max": 200, "default": 20, "help": "The grid is mesh × mesh cells." },
