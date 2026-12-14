@@ -157,6 +157,9 @@ export function problemKey(problem: string): string {
 export type FixedBefore = { issueKey: string; unitId: string; fixedBy: string; fixedAt: string; sameMachine: boolean };
 
 type Row = Record<string, unknown>;
+
+/** Bump when the "legion-run" run data changes shape or format (2: dates Jira can index). */
+const RUN_DATA_FORMAT = "2";
 const str = (value: unknown): string | null =>
   value === null || value === undefined ? null : String(value);
 
@@ -183,6 +186,15 @@ export class Store {
       ["indexed_at", "TEXT"],
     ] as const)
       if (!columns.has(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
+    // When the run data's format changes, every work item gets it written again.
+    this.db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    const format = this.db.prepare("SELECT value FROM meta WHERE key = 'run-data-format'").get() as Row | undefined;
+    if (format?.value !== RUN_DATA_FORMAT) {
+      this.db.exec("UPDATE runs SET indexed_at = NULL");
+      this.db
+        .prepare("INSERT INTO meta (key, value) VALUES ('run-data-format', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(RUN_DATA_FORMAT);
+    }
     // Protocol 2: each unit's connector id and its jobs (with their hard limits), as JSON.
     const unitColumns = new Set(
       (this.db.prepare("PRAGMA table_info(units)").all() as Row[]).map((row) => String(row.name)),

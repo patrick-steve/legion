@@ -247,7 +247,7 @@ test("a ticket assigned to a machine class runs on a unit and gets a run record"
   assert.equal(data.machineType, "Test Rig");
   assert.equal(data.outcome, "Done");
   assert.equal(data.by, "user-1");
-  assert.match(String(data.endedAt), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+0000$/);
+  assert.match(String(data.endedAt), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/, "Jira indexes this date format only");
   assert.deepEqual([data.machines, data.runs], [["rig-01"], 1]);
 
   // A second run on the same work item adds to its history.
@@ -1502,7 +1502,7 @@ test("work items whose runs ended before their data could be written get it at t
   await post(fixture, "/forge/refresh", {});
   await waitFor(() => "OLD-1|legion-run" in fixture.jira.properties);
   const data = fixture.jira.properties["OLD-1|legion-run"] as Record<string, unknown>;
-  assert.deepEqual([data.machine, data.outcome, data.endedAt, data.runs], ["rig-01", "Done", "2026-12-01T09:01:00.000+0000", 1]);
+  assert.deepEqual([data.machine, data.outcome, data.endedAt, data.runs], ["rig-01", "Done", "2026-12-01T09:01:00Z", 1]);
   await waitFor(() => fixture.legion.store.unindexedIssues(TENANT).length === 0);
 });
 

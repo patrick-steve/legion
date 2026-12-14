@@ -47,8 +47,11 @@ export const STATE_WORDS: Record<string, string> = {
   "needs-help": "Needs help",
 };
 
-/** Jira's date format for indexed properties: 2026-12-15T03:04:05.123+0000. */
-const jiraDate = (iso: string | null) => (iso ? iso.replace(/Z$/, "+0000") : null);
+/**
+ * The date format Jira indexes for entity properties: [YYYY]-[MM]-[DD]T[hh]:[mm]:[ss]Z,
+ * with no fractional seconds (a value like 2026-12-15T03:04:05.123+0000 is silently not indexed).
+ */
+const jiraDate = (iso: string | null) => (iso ? new Date(iso).toISOString().replace(/\.\d{3}Z$/, "Z") : null);
 
 export type RunProperty = {
   runId: string;

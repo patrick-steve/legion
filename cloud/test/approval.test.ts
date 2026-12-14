@@ -75,3 +75,19 @@ test("the same problem: words matter, case and numbers don't", () => {
   assert.equal(problemKey("Courant number 6.87 is too high"), problemKey("Courant number 12,5 is too high"));
   assert.notEqual(problemKey("Motor stalled"), problemKey("Motor overheated"));
 });
+
+test("when the run data's format changes, every past run is written again", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "legion-format-")), "legion.db");
+  const first = new Store(path);
+  first.createRun({
+    id: "r1", tenantId: "t", taskId: "task-1", issueKey: "PLAT-1", classKey: "test-rig", unitId: "rig-01", requestedBy: null, viaAgent: null,
+    invocationType: "ISSUE_ASSIGNMENT", startedAt: "2026-12-01T09:00:00.000Z", endedAt: "2026-12-01T09:01:00.000Z", outcome: "completed", summary: null, repairIssueKey: null,
+  });
+  first.markIndexed("t", "PLAT-1", ["r1"]);
+  assert.deepEqual(first.unindexedIssues("t"), []);
+  new DatabaseSync(path).exec("UPDATE meta SET value = '1' WHERE key = 'run-data-format'");
+  assert.deepEqual(new Store(path).unindexedIssues("t"), ["PLAT-1"], "an older format is written again");
+  const again = new Store(path);
+  again.markIndexed("t", "PLAT-1", ["r1"]);
+  assert.deepEqual(new Store(path).unindexedIssues("t"), [], "only once");
+});
