@@ -62,13 +62,14 @@ function duration(startIso: string, endIso: string | null): string {
   return `${minutes}m ${seconds % 60}s`;
 }
 
+// The same state words as Legion's panel and the agent tools: Running, Waiting for an answer, Needs help, Done.
 const OUTCOME: Record<string, string> = {
-  completed: "✅ Completed",
+  completed: "✅ Done",
   failed: "❌ Failed",
   rejected: "⛔ Not run",
   canceled: "⏹ Canceled",
   running: "⏳ Running",
-  "waiting-for-input": "❓ Waiting for input",
+  "waiting-for-input": "❓ Waiting for an answer",
   "needs-help": "🙋 Needs help",
 };
 

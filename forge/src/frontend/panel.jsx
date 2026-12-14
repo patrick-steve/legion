@@ -20,6 +20,7 @@ import ForgeReconciler, {
   Strong,
   Text,
   Textfield,
+  User,
 } from "@forge/react";
 import { invoke } from "@forge/bridge";
 
@@ -128,6 +129,46 @@ function Proposal({ proposal, values, busy, onApprove, onDecline }) {
   );
 }
 
+/**
+ * Who started the run, as its record says it: a person, an AI agent and the
+ * person who approved it, or an automation rule. People show with their avatar.
+ */
+function ByLine({ by }) {
+  if (!by) return null;
+  const person = (accountId) => (accountId ? <User accountId={accountId} /> : <Text>someone</Text>);
+  const line = (...parts) => (
+    <Inline space="space.050" alignBlock="center" shouldWrap>
+      {parts}
+    </Inline>
+  );
+  switch (by.kind) {
+    case "automation":
+      return <Text>{`Assigned by ${by.name ?? "an automation rule"} (automation rule)`}</Text>;
+    case "app":
+      return <Text>{`Assigned by ${by.name ?? "another app"} (app)`}</Text>;
+    case "proposed":
+      return line(
+        <Text key="a">{`Proposed by ${by.agentName} (AI agent), acting for`}</Text>,
+        <Box key="b">{person(by.actingFor)}</Box>,
+        <Text key="c">· approved by</Text>,
+        <Box key="d">{person(by.accountId)}</Box>,
+      );
+    case "agent-for":
+      return line(<Text key="a">{`Assigned by ${by.agentName} (AI agent), acting for`}</Text>, <Box key="b">{person(by.accountId)}</Box>);
+    case "agent-approved":
+      return line(
+        <Text key="a">{`Assigned by ${by.agentName} (AI agent) · approved by`}</Text>,
+        <Box key="b">{person(by.accountId)}</Box>,
+      );
+    default:
+      return line(<Text key="a">Assigned by</Text>, <Box key="b">{person(by.accountId)}</Box>);
+  }
+}
+
+/**
+ * One card for the work item's latest run: its state, what it was asked to do,
+ * who started it, what it needs now (an answer or a person), and its result.
+ */
 function RunCard({ run, busy, onAnswer }) {
   const state = runState(run);
   // The name people use, then the id once (for JQL and logs).
@@ -140,6 +181,12 @@ function RunCard({ run, busy, onAnswer }) {
           {where} · {run.live ? `started ${time(run.startedAt)}` : `ended ${time(run.endedAt)}`}
         </Text>
       </Inline>
+      {run.job && (
+        <Text>
+          <Strong>Job:</Strong> {run.job}
+        </Text>
+      )}
+      <ByLine by={run.by} />
       {run.help && (
         <SectionMessage appearance="warning" title="The machine needs a person">
           <Text>{run.help.step}</Text>
@@ -153,6 +200,8 @@ function RunCard({ run, busy, onAnswer }) {
       {run.question && <Question run={run} busy={busy} onAnswer={onAnswer} />}
       {run.live && !run.help && !run.question && run.lastStep && <Text>{run.lastStep}</Text>}
       {!run.live && run.summary && <Text>{run.summary}</Text>}
+      {run.files?.length > 0 && <Text>{`Results attached to this work item: ${run.files.join(", ")}`}</Text>}
+      {run.saving && <Text>Attaching the results and the run record to this work item…</Text>}
       {run.repairIssueKey && run.unit?.state === "out-of-service" && (
         <SectionMessage appearance="warning" title={`${run.unit?.label ?? "The machine"} is out of service`}>
           <Text>
@@ -231,10 +280,10 @@ function App() {
     return (
       <SectionMessage appearance="information" title="No machines connected yet">
         <Text>
-          A Jira admin connects one in Jira settings → Apps → Legion machines: it gives a pairing code and one command to run
-          on the computer next to the machine.
+          A Jira admin adds one on Legion's admin page (⚙ Settings → Marketplace apps → Legion machines): a practice machine
+          that Legion hosts, with one click, or their own machine with a pairing code and one command on the computer next
+          to it.
         </Text>
-        <Text>To try it with no hardware, any laptop can join with the built-in benchmark: npx legion-bridge add benchmark</Text>
       </SectionMessage>
     );
 

@@ -41,7 +41,7 @@ import {
   normalizeCode,
   showCode,
 } from "./pairing.ts";
-import { PRODUCT_NAME } from "./record.ts";
+import { PRODUCT_NAME, VIA_MCP } from "./record.ts";
 import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import type { AssignmentWatcher } from "./watcher.ts";
@@ -394,7 +394,8 @@ export function createServer(options: ServerOptions): Express {
     const latest = store.runsForIssueSince(tenantId, issueKey, "1970-01-01")[0];
     const live = jobs.liveState(tenantId, issueKey);
     const unit = latest?.unitId ? store.unit(tenantId, latest.unitId) : undefined;
-    const steps = latest ? store.runEvents(latest.id).filter((event) => ["job", "progress", "ask", "suggest", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
+    const allEvents = latest ? store.runEvents(latest.id) : [];
+    const steps = latest ? allEvents.filter((event) => ["job", "progress", "ask", "suggest", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
     // detail: the whole step log, for agents (MCP get_run_result) that need to read why a run failed.
     const detail = (request.body ?? {}).detail === true;
     response.json({
@@ -427,6 +428,25 @@ export function createServer(options: ServerOptions): Express {
             summary: latest.summary,
             repairIssueKey: latest.repairIssueKey,
             lastStep: steps.at(-1)?.text ?? null,
+            // Who started it, as the run record says it (the panel shows people by name and avatar).
+            by: {
+              kind: latest.requesterKind
+                ? latest.requesterKind
+                : !latest.viaAgent
+                  ? "person"
+                  : latest.actingFor
+                    ? "proposed"
+                    : latest.viaAgent.endsWith(VIA_MCP)
+                      ? "agent-for"
+                      : "agent-approved",
+              accountId: latest.requestedBy,
+              actingFor: latest.actingFor ?? null,
+              agentName: latest.viaAgent,
+              name: latest.requesterName ?? null,
+            },
+            // What it was asked to do, in the words the person approved.
+            job: allEvents.find((event) => event.kind === "job")?.text.replace(/^Job: /, "") ?? null,
+            files: allEvents.filter((event) => event.kind === "artifact").map((event) => event.text.replace(/^Result: /, "")),
             ...(detail ? { steps: steps.slice(-100).map((event) => ({ at: event.at, kind: event.kind, text: event.text })) } : {}),
           }
         : null,

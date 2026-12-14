@@ -221,7 +221,7 @@ test("a ticket assigned to a machine class runs on a unit and gets a run record"
   assert.match(record, /Assigned by/);
   assert.match(record, /"mention","attrs":\{"id":"user-1"\}/);
   assert.match(record, /Test rig 1 \(rig-01\)/);
-  assert.match(record, /Completed/);
+  assert.match(record, /✅ Done/);
   assert.ok(
     fixture.jira.calls.some((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-1/attachments"),
     "result file attached to the work item",
@@ -580,6 +580,9 @@ test("an agent's proposed run, approved by a person: the record names who propos
     /"Proposed by: ".*"Claude Code via MCP \(AI agent\), acting for "\},\{"type":"mention","attrs":\{"id":"user-1"\}\},\{"type":"text","text":" · approved by "\},\{"type":"mention","attrs":\{"id":"user-2"\}\}/,
   );
   assert.equal(fixture.legion.store.runsForIssueSince(TENANT, "PLAT-60", "1970")[0]?.actingFor, "user-1");
+  // The run card says the same, with both people.
+  const panel = await post(fixture, "/forge/panel", { issueKey: "PLAT-60" });
+  assert.deepEqual(panel.run.by, { kind: "proposed", accountId: "user-2", actingFor: "user-1", agentName: "Claude Code via MCP", name: null });
 });
 
 test("a run an agent proposed never starts until a person approves it, by any route", async (t) => {
@@ -1093,6 +1096,10 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   assert.match(after.run.summary, /MB\/s on 1 thread/);
   assert.equal(after.run.steps, undefined, "the panel polls without the step log");
   assert.equal(after.run.saving, false, "the record is written, so nothing is still on its way");
+  // The run card: what it was asked to do, who started it, and the files it attached.
+  assert.equal(after.run.job, "Processor benchmark (hash data (SHA-256) for 1 s on 1 thread)");
+  assert.deepEqual(after.run.by, { kind: "person", accountId: "user-1", actingFor: null, agentName: null, name: null });
+  assert.deepEqual(after.run.files, ["PLAT-50-results.csv", "PLAT-50-chart.png"]);
 
   // Coding agents (MCP get_run_result) ask for the whole step log to read what happened.
   const detail = await post(fixture, "/forge/panel", { issueKey: "PLAT-50", detail: true });

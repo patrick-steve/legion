@@ -30,6 +30,9 @@ const STATE = {
   offline: { label: "Offline", appearance: "default" },
 };
 
+// The same words as the run card and the run record.
+const OUTCOME = { completed: "Done", failed: "Failed", rejected: "Not run", canceled: "Canceled", running: "Running", "waiting-for-input": "Waiting for an answer", "needs-help": "Needs help" };
+
 const number = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
 
 /** The owner's limits for a value, e.g. "5–200 cells per side". */
@@ -318,7 +321,7 @@ function App() {
                       </Inline>
                     ),
                   },
-                  { key: "last", content: last ? `${last.issueKey} · ${last.outcome}` : "—" },
+                  { key: "last", content: last ? `${last.issueKey} · ${OUTCOME[last.outcome] ?? last.outcome}` : "—" },
                   {
                     key: "action",
                     content:
