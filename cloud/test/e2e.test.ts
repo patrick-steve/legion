@@ -973,6 +973,23 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   assert.equal(after.run.live, false);
   assert.deepEqual(after.run.unit, { unitId: "pc-01", label: "PC 1", state: "ready" });
   assert.match(after.run.summary, /MB\/s on 1 thread/);
+  assert.equal(after.run.steps, undefined, "the panel polls without the step log");
+
+  // Coding agents (MCP get_run_result) ask for the whole step log to read what happened.
+  const detail = await post(fixture, "/forge/panel", { issueKey: "PLAT-50", detail: true });
+  assert.ok(detail.run.steps.length >= 2, JSON.stringify(detail.run.steps));
+  assert.match(detail.run.steps[0].text, /Job: Processor benchmark/);
+  assert.ok(detail.run.steps.every((step: any) => step.at && step.kind && typeof step.text === "string"));
+});
+
+test("the machine list gives each type's jobs with the owner's limits (for list_machines)", async (t) => {
+  const fixture = await laptop(t);
+  const machines = await post(fixture, "/forge/machines", {});
+  const computer = machines.classes.find((entry: any) => entry.key === "computer");
+  assert.equal(computer.free, 1);
+  assert.deepEqual(computer.jobs.map((job: any) => job.id), ["benchmark", "power-compare"]);
+  assert.deepEqual([computer.jobs[0].values.seconds.min, computer.jobs[0].values.seconds.max], [1, 60]);
+  assert.deepEqual(machines.classes.find((entry: any) => entry.key === "test-rig").jobs, []);
 });
 
 test("a saved job for another machine type, or edited past the limits, is refused on the work item", async (t) => {

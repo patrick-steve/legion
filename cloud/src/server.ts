@@ -247,6 +247,14 @@ export function createServer(options: ServerOptions): Express {
     response.status(204).end();
   });
 
+  /** Each job of a machine type once, as the first unit offering it describes it. */
+  const jobsOf = (tenantId: string, classKey: string): JobSpec[] => {
+    const jobs: JobSpec[] = [];
+    for (const unit of store.units(tenantId, classKey))
+      for (const job of unit.jobs) if (!jobs.some((known) => known.id === job.id)) jobs.push(job);
+    return jobs;
+  };
+
   // Machine list for the Rovo agent and the work item panel (any user of the site).
   app.post("/forge/machines", auth, express.json(), (request, response) => {
     const creds = forgeCredentials(request);
@@ -269,6 +277,7 @@ export function createServer(options: ServerOptions): Express {
           restricted: store.operators(tenantId, key).length > 0,
           units,
           free: units.filter((unit) => unit.state === "ready").length,
+          jobs: jobsOf(tenantId, key),
         };
       }),
     });
@@ -361,17 +370,15 @@ export function createServer(options: ServerOptions): Express {
           state: options.isOnline?.(tenantId, unit.unitId) === false ? "offline" : unit.state,
           jobs: unit.jobs.map((job) => job.id),
         }));
-        // Each job once, as the first unit offering it describes it.
-        const jobs: JobSpec[] = [];
-        for (const unit of store.units(tenantId, key))
-          for (const job of unit.jobs) if (!jobs.some((known) => known.id === job.id)) jobs.push(job);
-        return { key, name, restricted: store.operators(tenantId, key).length > 0, units, jobs };
+        return { key, name, restricted: store.operators(tenantId, key).length > 0, units, jobs: jobsOf(tenantId, key) };
       })
       .filter((machineClass) => machineClass.units.length);
     const latest = store.runsForIssueSince(tenantId, issueKey, "1970-01-01")[0];
     const live = jobs.liveState(tenantId, issueKey);
     const unit = latest?.unitId ? store.unit(tenantId, latest.unitId) : undefined;
     const steps = latest ? store.runEvents(latest.id).filter((event) => ["job", "progress", "ask", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
+    // detail: the whole step log, for agents (MCP get_run_result) that need to read why a run failed.
+    const detail = (request.body ?? {}).detail === true;
     response.json({
       classes,
       run: latest
@@ -396,6 +403,7 @@ export function createServer(options: ServerOptions): Express {
             summary: latest.summary,
             repairIssueKey: latest.repairIssueKey,
             lastStep: steps.at(-1)?.text ?? null,
+            ...(detail ? { steps: steps.slice(-100).map((event) => ({ at: event.at, kind: event.kind, text: event.text })) } : {}),
           }
         : null,
     });

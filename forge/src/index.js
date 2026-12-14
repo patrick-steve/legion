@@ -2,6 +2,7 @@
 import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
 import ResolverModule from "@forge/resolver";
 import { assignToMachine, listMachines } from "./machines.js";
+import { getRunResultTool, listMachinesTool, runOnMachineTool } from "./mcp.js";
 import { assignMachine, clearJob, loadPanel, saveJob } from "./panel.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
 
@@ -66,6 +67,27 @@ export async function assignToMachineAction(payload) {
   });
   return result.message;
 }
+
+// --- MCP tools (rovo:mcp): any coding agent, as the person who connected it ----
+const jiraText = async (path) => {
+  const response = await asUser().requestJira(assumeTrustedRoute(path), { headers: { Accept: "*/*" } });
+  if (!response.ok) throw new Error(`Jira ${response.status}`);
+  return response.text();
+};
+const accountOf = (payload, context) => payload?.context?.accountId ?? context?.principal?.accountId ?? context?.accountId;
+const tool = (name, run) => async (payload, context) => {
+  try {
+    return await run(payload, context);
+  } catch (error) {
+    console.error(`[legion] ${name} failed`, String(error));
+    return { ok: false, message: "Legion couldn't reach its service just now. Try again in a minute." };
+  }
+};
+export const listMachinesTool_ = tool("list_machines", () => listMachinesTool({ cloud }));
+export const runOnMachineTool_ = tool("run_on_machine", (payload, context) =>
+  runOnMachineTool(payload, { jira: jiraClient(true), cloud, accountId: accountOf(payload, context) }),
+);
+export const getRunResultTool_ = tool("get_run_result", (payload) => getRunResultTool(payload, { jira: jiraClient(true), jiraText, cloud }));
 
 // --- Jira event triggers -------------------------------------------------------
 // Errors are logged, never thrown: a failed trigger must not retry-storm Jira.

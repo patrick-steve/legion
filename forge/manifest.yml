@@ -4,6 +4,15 @@ app:
   id: ari:cloud:ecosystem::app/a3945661-3935-4f96-8210-6bf87d67909c
   runtime:
     name: nodejs24.x
+  # Shown where Atlassian groups app tools (Rovo Chat, the Rovo MCP server).
+  rovo:
+    tag: legion
+    description: Run jobs on your team's machines (test rigs, simulation servers, computers) from Jira.
+    keywords:
+      - machines
+      - simulation
+      - test-rig
+      - hardware
 environment:
   variables:
     - LEGION_CLOUD_URL
@@ -84,7 +93,94 @@ modules:
       actions:
         - list-machines
         - assign-to-machine
+  # Any coding agent (Claude Code, Rovo Dev CLI, ...) through Atlassian's MCP
+  # server: https://mcp.atlassian.com/forge/<app id>. Tools run as the person
+  # who connected the agent, with the same owner's limits as the job form.
+  rovo:mcp:
+    - key: legion-mcp
+      name: Legion machines
+      tools:
+        - list_machines
+        - run_on_machine
+        - get_run_result
   action:
+    - key: list_machines
+      name: List machines
+      function: mcp-list-machines-fn
+      actionVerb: GET
+      description: Lists the machines connected to this Jira site, grouped by machine
+        type (Test Rig, Simulation Server, Computer), whether each is free, and the
+        jobs each type runs with every value's owner-set limits and default. Call
+        this before run_on_machine.
+    - key: run_on_machine
+      name: Run a job on a machine
+      function: mcp-run-on-machine-fn
+      actionVerb: UPDATE
+      description: Runs a job on a real machine for a Jira work item. Give
+        machineType, job and values from list_machines, plus issueKey (or
+        projectKey and summary to create one). Values past the owner's limits are
+        refused. Returns at once; then poll get_run_result.
+      inputs:
+        machineType:
+          title: Machine type
+          type: string
+          required: true
+          description: '"Test Rig", "Simulation Server" or "Computer", from list_machines.'
+        job:
+          title: Job
+          type: string
+          required: false
+          description: The job id or name from list_machines (such as "cavity").
+            May be left out when the machine type has one job.
+        values:
+          title: Values
+          type: string
+          required: false
+          description: 'The job''s values as a JSON object, such as {"reynolds": 1000,
+            "mesh": 20}. Keys are the value keys or names from list_machines;
+            values left out use their defaults.'
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: An existing work item to run on, such as PLAT-12.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: With summary, creates a new work item in this project for the
+            run when no issueKey is given.
+        summary:
+          title: Summary
+          type: string
+          required: false
+          description: Title for the new work item, such as "Cavity flow at Re 1000".
+        unit:
+          title: Specific machine
+          type: string
+          required: false
+          description: Only to insist on one machine, its name or id from
+            list_machines (such as cfd-02). Leave empty to use any free one.
+        agentName:
+          title: Agent name
+          type: string
+          required: false
+          description: Your own name (such as "Claude Code"), shown in the run record
+            as "<name> via MCP".
+    - key: get_run_result
+      name: Get a run's result
+      function: mcp-get-run-result-fn
+      actionVerb: GET
+      description: The latest machine run on a work item - status, whether it
+        finished, the machine, the result, the step log, any question the machine
+        asks, and its attachments, with small text files (CSV, logs) included to
+        read why it failed.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The work item the run is on, such as PLAT-12.
     - key: list-machines
       name: List machines
       function: list-machines-fn
@@ -183,6 +279,12 @@ modules:
       handler: index.adminResolver
     - key: panel-resolver-fn
       handler: index.panelResolver
+    - key: mcp-list-machines-fn
+      handler: index.listMachinesTool_
+    - key: mcp-run-on-machine-fn
+      handler: index.runOnMachineTool_
+    - key: mcp-get-run-result-fn
+      handler: index.getRunResultTool_
   # Jira calls these for the agentConnector agents (A2A JSON-RPC).
   endpoint:
     - key: legion-refresh
