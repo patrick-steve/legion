@@ -28,6 +28,7 @@ function say(verb, text = "") {
   console.log(`@legion ${verb} ${String(text).replace(/\n/g, "\\n")}`.trimEnd());
 }
 
+const threadsText = (count) => `${count} thread${count === 1 ? "" : "s"}`;
 const rate = (value) => Math.round(value).toLocaleString("en-US");
 
 /** Hashes on `threads` workers for `seconds`; returns MB/s for each second and overall. */
@@ -96,7 +97,7 @@ async function main() {
 }
 
 async function benchmark({ unitLabel, seconds, threads, coresNote, workDir }) {
-  say("progress", `Starting: SHA-256 hashing on ${threads} threads for ${seconds} s${coresNote}.`);
+  say("progress", `Starting: SHA-256 hashing on ${threadsText(threads)} for ${seconds} s${coresNote}.`);
   const result = await measure(seconds, threads, "Hashing");
   writeFileSync(
     join(workDir, "results.csv"),
@@ -106,13 +107,13 @@ async function benchmark({ unitLabel, seconds, threads, coresNote, workDir }) {
     join(workDir, "chart.png"),
     barChart({
       title: "SHA-256 speed, MB/s",
-      subtitle: `${unitLabel} - ${threads} threads - ${seconds} s, one bar per second`,
+      subtitle: `${unitLabel} - ${threadsText(threads)} - ${seconds} s, one bar per second`,
       bars: result.perSecond.map((value, index) => ({ label: String(index + 1), value })),
     }),
   );
   say("attach", "results.csv");
   say("attach", "chart.png");
-  say("done", `${rate(result.mbPerSecond)} MB/s on ${threads} threads over ${seconds} s (SHA-256, ${rate(result.total)} MB hashed)${coresNote}.`);
+  say("done", `${rate(result.mbPerSecond)} MB/s on ${threadsText(threads)} over ${seconds} s (SHA-256, ${rate(result.total)} MB hashed)${coresNote}.`);
 }
 
 async function powerCompare({ unitLabel, seconds, threads, coresNote, workDir, needHelp }) {
@@ -144,7 +145,7 @@ async function powerCompare({ unitLabel, seconds, threads, coresNote, workDir, n
     say("failed", `${unitLabel} still runs on battery after 3 requests, so there's no mains result to compare against.`);
     return;
   }
-  say("progress", `Run 1 of 2, on mains power: SHA-256 on ${threads} threads for ${seconds} s${coresNote}.`);
+  say("progress", `Run 1 of 2, on mains power: SHA-256 on ${threadsText(threads)} for ${seconds} s${coresNote}.`);
   const mains = await measure(seconds, threads, "Mains");
   mains.perSecond.forEach((value, index) => csv.push(`mains,${index + 1},${value}`));
 
@@ -155,7 +156,7 @@ async function powerCompare({ unitLabel, seconds, threads, coresNote, workDir, n
     say("failed", `${unitLabel} still reports mains power after 3 requests, so there's no battery result. The mains result (${rate(mains.mbPerSecond)} MB/s) is attached.`);
     return;
   }
-  say("progress", `Run 2 of 2, on battery: SHA-256 on ${threads} threads for ${seconds} s.`);
+  say("progress", `Run 2 of 2, on battery: SHA-256 on ${threadsText(threads)} for ${seconds} s.`);
   const battery = await measure(seconds, threads, "Battery");
   battery.perSecond.forEach((value, index) => csv.push(`battery,${index + 1},${value}`));
 
@@ -164,7 +165,7 @@ async function powerCompare({ unitLabel, seconds, threads, coresNote, workDir, n
     join(workDir, "chart.png"),
     barChart({
       title: "Mains vs battery, MB/s",
-      subtitle: `${unitLabel} - SHA-256 - ${threads} threads - ${seconds} s each`,
+      subtitle: `${unitLabel} - SHA-256 - ${threadsText(threads)} - ${seconds} s each`,
       bars: [
         { label: "Mains", value: mains.mbPerSecond, color: "#0c66e4" },
         { label: "Battery", value: battery.mbPerSecond, color: "#e56910" },

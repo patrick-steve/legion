@@ -121,6 +121,15 @@ modules:
       render: native
       resolver:
         function: admin-resolver-fn
+  # Legion's panel on every work item: the job form, then the run card.
+  jira:issuePanel:
+    - key: legion-panel
+      title: Legion
+      icon: resource:icons;icons/agent-robot.svg
+      resource: panel
+      render: native
+      resolver:
+        function: panel-resolver-fn
   # Jira starts a machine agent only when a person assigns it. These triggers let
   # Legion start runs assigned by automation rules or other apps, answer machine
   # questions from comments, and self-check a machine when its repair is resolved.
@@ -171,6 +180,8 @@ modules:
       handler: index.assignToMachineAction
     - key: admin-resolver-fn
       handler: index.adminResolver
+    - key: panel-resolver-fn
+      handler: index.panelResolver
   # Jira calls these for the agentConnector agents (A2A JSON-RPC).
   endpoint:
     - key: legion-refresh
@@ -224,6 +235,8 @@ resources:
     path: resources
   - key: admin
     path: src/frontend/admin.jsx
+  - key: panel
+    path: src/frontend/panel.jsx
 permissions:
   scopes:
     - read:jira-work

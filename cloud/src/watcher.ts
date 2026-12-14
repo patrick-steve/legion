@@ -10,6 +10,7 @@
 import { JiraClient, type Adf } from "./jira.ts";
 import type { JobManager, JobUpdate } from "./jobs.ts";
 import { PRODUCT_NAME } from "./record.ts";
+import { useSavedJob } from "./savedjob.ts";
 import type { AppTokens } from "./tokens.ts";
 import type { Store } from "./store.ts";
 
@@ -128,11 +129,19 @@ export class AssignmentWatcher {
         .catch((error) => this.log.warn({ error: String(error) }, "[watcher] question comment failed"));
     };
 
+    const saved = useSavedJob(issue.savedJob, notice.classKey, (key) => jobs.className(key));
     await jobs.start({
       tenantId,
       taskId: `legion-${crypto.randomUUID()}`,
       classKey: notice.classKey,
-      request: { issueKey, summary: issue.summary, description: issue.description },
+      request: {
+        issueKey,
+        summary: issue.summary,
+        description: issue.description,
+        ...("job" in saved && saved.job ? { job: saved.job, values: saved.values } : {}),
+      },
+      unitId: "unitId" in saved ? saved.unitId : null,
+      ...("mismatch" in saved ? { refusal: saved.mismatch } : {}),
       requestedBy: notice.actor.accountId,
       viaAgent: null,
       invocationType: "LEGION_TRIGGER",

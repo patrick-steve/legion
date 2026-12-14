@@ -85,7 +85,7 @@ export function runRecord(input: {
     lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
   const steps = events
     .filter((event) =>
-      ["progress", "ask", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
+      ["job", "progress", "ask", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
     )
     .slice(-15)
     .map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);

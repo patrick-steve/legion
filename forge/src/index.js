@@ -2,6 +2,7 @@
 import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
 import ResolverModule from "@forge/resolver";
 import { assignToMachine, listMachines } from "./machines.js";
+import { assignMachine, clearJob, loadPanel, saveJob } from "./panel.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
 
 // @forge/resolver is CommonJS; under "type": "module" the default import is the
@@ -87,3 +88,16 @@ resolver.define("pairingCode", ({ payload }) => cloud("/forge/admin/pairing-code
 resolver.define("saveSettings", ({ payload }) => cloud("/forge/admin/settings", payload ?? {}));
 resolver.define("selfCheck", ({ payload }) => cloud("/forge/self-check", { unitId: payload?.unitId }));
 export const adminResolver = resolver.getDefinitions();
+
+// --- Legion's panel on a work item ---------------------------------------------
+// The work item comes from Jira's context, never from the page, and every Jira
+// call runs as the person, so the panel can do only what they can already do.
+const panel = new Resolver();
+const issueOf = (context) => context?.extension?.issue?.key;
+panel.define("load", ({ context }) => loadPanel(issueOf(context), { jira: jiraClient(true), cloud }));
+panel.define("saveJob", ({ payload, context }) =>
+  saveJob(issueOf(context), payload ?? {}, { jira: jiraClient(true), cloud, accountId: context?.accountId }),
+);
+panel.define("clearJob", ({ context }) => clearJob(issueOf(context), { jira: jiraClient(true) }));
+panel.define("assign", ({ payload, context }) => assignMachine(issueOf(context), payload?.classKey, { jira: jiraClient(true) }));
+export const panelResolver = panel.getDefinitions();

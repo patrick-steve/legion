@@ -34,6 +34,13 @@ export type JobSpec = {
   id: string;
   label: string;
   description?: string;
+  /**
+   * What the machine physically does, with {value} placeholders, starting with
+   * a verb: "hash data for {seconds} s on {threads} {threads:thread|threads}"
+   * ({key:one|many} picks a word by whether the value is 1). Read
+   * back before anything runs: "PC 1 will hash data (SHA-256) for 30 s on 8 threads."
+   */
+  summary?: string;
   values: Record<string, ValueSpec>;
 };
 
@@ -65,6 +72,7 @@ export function parseValueSpec(value: unknown): ValueSpec | undefined {
 export function parseJobSpec(value: unknown): JobSpec | undefined {
   if (!isObject(value) || typeof value.id !== "string" || !KEY.test(value.id) || typeof value.label !== "string") return undefined;
   if (value.description !== undefined && typeof value.description !== "string") return undefined;
+  if (value.summary !== undefined && (typeof value.summary !== "string" || value.summary.length > 200)) return undefined;
   if (!isObject(value.values)) return undefined;
   const values: Record<string, ValueSpec> = {};
   for (const [key, raw] of Object.entries(value.values)) {
@@ -72,7 +80,36 @@ export function parseJobSpec(value: unknown): JobSpec | undefined {
     if (!KEY.test(key) || !spec) return undefined;
     values[key] = spec;
   }
-  return { id: value.id, label: value.label, ...(value.description ? { description: value.description } : {}), values };
+  return {
+    id: value.id,
+    label: value.label,
+    ...(value.description ? { description: value.description } : {}),
+    ...(value.summary ? { summary: value.summary } : {}),
+    values,
+  };
+}
+
+/** A value as people write it: 1000 -> "1,000", true -> "yes". */
+export const showValue = (value: JobValue) =>
+  typeof value === "number" ? formatNumber(value) : typeof value === "boolean" ? (value ? "yes" : "no") : value;
+
+/**
+ * What the machine will do, from the job's summary and the values it will run
+ * with: "hash data (SHA-256) for 30 s on 8 threads". Without a summary:
+ * "run Press test (Presses 50)". Starts with a verb, so it follows "<machine> will ".
+ */
+export function describeJob(spec: JobSpec, values: JobValues): string {
+  if (spec.summary)
+    return spec.summary.replace(/\{([A-Za-z][A-Za-z0-9_-]*)(?::([^|{}]*)\|([^|{}]*))?\}/g, (whole, key: string, one?: string, many?: string) => {
+      if (!(key in values)) return whole;
+      if (one !== undefined) return values[key] === 1 ? one : (many ?? "");
+      return showValue(values[key]!);
+    });
+  const parts = Object.entries(spec.values)
+    .filter(([key]) => key in values)
+    .map(([key, valueSpec]) => `${nameOf(key, valueSpec)} ${showValue(values[key]!)}${valueSpec.unit ? ` ${valueSpec.unit}` : ""}`);
+  if (!parts.length && spec.id === "run") return "run this work item";
+  return `run ${spec.label}${parts.length ? ` (${parts.join(", ")})` : ""}`;
 }
 
 const nameOf = (key: string, spec: ValueSpec) => spec.label ?? key;

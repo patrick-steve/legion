@@ -8,6 +8,7 @@ import type { JobManager, JobUpdate } from "./jobs.ts";
 import type { AgentNote } from "./server.ts";
 import type { Store } from "./store.ts";
 import type { AppTokens } from "./tokens.ts";
+import { useSavedJob } from "./savedjob.ts";
 
 type Bus = { publish(event: unknown): void };
 type RequestContextLike = {
@@ -269,12 +270,14 @@ The machine is fine and stays in service. The run record is on the work item.`,
       }
       let summary = invocation.summary ?? issueKey;
       let description = "";
+      let saved: ReturnType<typeof useSavedJob> = {};
       const readToken = creds.userToken ?? creds.systemToken;
       if (creds.apiBaseUrl && readToken) {
         try {
           const issue = await new JiraClient(creds.apiBaseUrl, readToken, options.jiraFetch).getIssue(issueKey);
           summary = issue.summary || summary;
           description = issue.description;
+          saved = useSavedJob(issue.savedJob, classKey, (key) => jobs.className(key));
         } catch {
           // fall back to what the invocation carried
         }
@@ -306,10 +309,16 @@ _Reply here to answer the machine._`));
         tenantId,
         taskId,
         classKey,
-        request: { issueKey, summary, description },
+        request: {
+          issueKey,
+          summary,
+          description,
+          ...("job" in saved && saved.job ? { job: saved.job, values: saved.values } : {}),
+        },
         requestedBy,
         viaAgent: note?.agentName ?? null,
-        unitId: note?.unitId ?? null,
+        unitId: note?.unitId ?? ("unitId" in saved ? saved.unitId : null) ?? null,
+        ...("mismatch" in saved ? { refusal: saved.mismatch } : {}),
         invocationType: invocation.invocationType ?? null,
         jira,
         sink: queue.push,

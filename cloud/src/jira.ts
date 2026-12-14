@@ -4,6 +4,8 @@
 // x-forge-oauth-user = the invoking user). Writes that make up Legion's record
 // (comments, repair tickets) use the app token so they appear as the app.
 
+import { parseSavedJob, SAVED_JOB_PROPERTY, type SavedJob } from "./savedjob.ts";
+
 export type Adf = { type: "doc"; version: 1; content: unknown[] };
 
 export type JiraIssue = {
@@ -12,6 +14,8 @@ export type JiraIssue = {
   description: string; // plain text
   projectKey: string;
   assigneeId: string | null;
+  /** The job saved by Legion's panel, if any (untrusted: checked again before it runs). */
+  savedJob?: SavedJob;
 };
 
 export class JiraError extends Error {
@@ -66,8 +70,9 @@ export class JiraClient {
   async getIssue(key: string): Promise<JiraIssue> {
     const body = (await this.request(
       "GET",
-      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,project,assignee`,
-    )) as { key: string; fields: Record<string, unknown> };
+      `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,project,assignee&properties=${SAVED_JOB_PROPERTY}`,
+    )) as { key: string; fields: Record<string, unknown>; properties?: Record<string, unknown> };
+    const savedJob = parseSavedJob(body.properties?.[SAVED_JOB_PROPERTY]);
     const project = (body.fields.project ?? {}) as { key?: string };
     return {
       key: body.key,
@@ -75,6 +80,7 @@ export class JiraClient {
       description: adfToText(body.fields.description),
       projectKey: String(project.key ?? key.split("-")[0]),
       assigneeId: ((body.fields.assignee ?? null) as { accountId?: string } | null)?.accountId ?? null,
+      ...(savedJob ? { savedJob } : {}),
     };
   }
 

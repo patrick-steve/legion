@@ -24,6 +24,8 @@ type JiraCall = { method: string; path: string; body?: unknown; token?: string }
 
 function fakeJira() {
   const calls: JiraCall[] = [];
+  /** Jobs saved by Legion's panel, by work item (the "legion-job" issue property). */
+  const savedJobs: Record<string, unknown> = {};
   let nextIssue = 100;
   const json = (value: unknown, status = 200) =>
     new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -57,6 +59,7 @@ function fakeJira() {
           project: { key: "PLAT" },
           assignee: { accountId: "agent-test-rig" },
         },
+        ...(path.includes("properties=legion-job") && savedJobs[key] ? { properties: { "legion-job": savedJobs[key] } } : {}),
       });
     }
     if (method === "GET" && path.startsWith("/rest/api/3/user?")) {
@@ -75,7 +78,7 @@ function fakeJira() {
       return json({ permissions: { ADMINISTER: { havePermission: true } } });
     return json({ error: "unexpected" }, 404);
   }) as typeof fetch;
-  return { calls, fetchImpl };
+  return { calls, fetchImpl, savedJobs };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -922,4 +925,69 @@ test("mains vs battery: the laptop asks a person to unplug it, and doesn't take 
   assert.equal(end.kind, "done", JSON.stringify(updates));
   assert.match(end.kind === "done" ? end.summary : "", /^On mains: [\d,]+ MB\/s\. On battery: [\d,]+ MB\/s, .+\. Power source checked by the computer before each run\./);
   assert.ok(updates.some((update) => update.kind === "progress" && update.text === "Checked: PC 1 is on battery now."));
+});
+
+// --- The job form: a job saved on the work item is what runs ----------------------
+
+const post = async (fixture: Fixture, path: string, body: unknown) =>
+  (await (await fetch(`${fixture.baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json()) as any;
+
+test("the job form checks values against the owner's limits and says what the machine will do", async (t) => {
+  const fixture = await laptop(t);
+  const check = (values: Record<string, string>, job = "benchmark") => post(fixture, "/forge/job-check", { classKey: "computer", job, values });
+  assert.deepEqual(await check({ seconds: "30", threads: "8" }), {
+    ok: true,
+    values: { seconds: 30, threads: 8 },
+    missing: [],
+    sentence: "PC 1 will hash data (SHA-256) for 30 s on 8 threads.",
+  });
+  assert.equal((await check({ seconds: "", threads: "1" })).sentence, "PC 1 will hash data (SHA-256) for 10 s on 1 thread.", "empty takes the default");
+  assert.deepEqual(await check({ seconds: "600" }), {
+    ok: false,
+    message: "Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
+  });
+  assert.deepEqual(await check({ seconds: "soon" }), { ok: false, message: '"soon" isn\'t a value Duration can take.' });
+  assert.deepEqual(await check({}, "defrag"), { ok: false, message: 'No Computer offers a job called "defrag".' });
+  assert.equal((await post(fixture, "/forge/job-check", { classKey: "computer", job: "benchmark", values: {}, unitId: "pc-09" })).message, 'There is no Computer called "pc-09".');
+});
+
+test("the panel lists the machines and jobs this site has, then the work item's run", async (t) => {
+  const fixture = await laptop(t);
+  const before = await post(fixture, "/forge/panel", { issueKey: "PLAT-50" });
+  assert.deepEqual(before.classes.map((entry: any) => entry.key), ["computer"], "only machine types with machines");
+  const computer = before.classes[0];
+  assert.deepEqual(computer.units, [{ unitId: "pc-01", label: "PC 1", state: "ready", jobs: ["benchmark", "power-compare"] }]);
+  assert.equal(computer.jobs[0].values.seconds.max, 60);
+  assert.equal(before.run, null);
+
+  fixture.jira.savedJobs["PLAT-50"] = { classKey: "computer", job: "benchmark", values: { seconds: 1, threads: 1 }, unitId: null };
+  const result = await send(fixture, { classKey: "computer", issueKey: "PLAT-50" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => /MB\/s on 1 thread over 1 s/.test(text)), result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "PLAT-50")[0] ?? "", /Job: Processor benchmark \(hash data \(SHA-256\) for 1 s on 1 thread\)/);
+
+  const after = await post(fixture, "/forge/panel", { issueKey: "PLAT-50" });
+  assert.equal(after.run.outcome, "completed");
+  assert.equal(after.run.live, false);
+  assert.deepEqual(after.run.unit, { unitId: "pc-01", label: "PC 1" });
+  assert.match(after.run.summary, /MB\/s on 1 thread/);
+});
+
+test("a saved job for another machine type, or edited past the limits, is refused on the work item", async (t) => {
+  const fixture = await laptop(t);
+  fixture.jira.savedJobs["PLAT-51"] = { classKey: "simulation-server", job: "cavity", values: {} };
+  const wrongType = await send(fixture, { classKey: "computer", issueKey: "PLAT-51" });
+  assert.equal(wrongType.states.at(-1), "REJECTED");
+  assert.ok(
+    wrongType.texts.includes("The job saved on this work item is for the Simulation Server, not the Computer. Assign it to the Simulation Server, or change the job in the Legion panel."),
+    wrongType.texts.join(" | "),
+  );
+
+  // Someone edits the saved job through Jira's API: Legion still holds it to the owner's limits.
+  fixture.jira.savedJobs["PLAT-52"] = { classKey: "computer", job: "benchmark", values: { seconds: 600 } };
+  const tooLong = await send(fixture, { classKey: "computer", issueKey: "PLAT-52" });
+  assert.equal(tooLong.states.at(-1), "REJECTED");
+  assert.ok(tooLong.texts.some((text) => text.startsWith("Refused: Duration 600 s is over pc-01's limit (1–60 s)")), tooLong.texts.join(" | "));
+  assert.equal(fixture.legion.store.unit(TENANT, "pc-01")?.state, "ready");
 });

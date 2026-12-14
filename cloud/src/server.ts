@@ -4,6 +4,8 @@
 //   <issue> on behalf of <approver>" just before it sets the assignee (FIT-verified)
 // - POST /forge/self-check        run a unit's self-check (FIT-verified)
 // - POST /forge/help-done         a machine's help request was closed in Jira (FIT-verified)
+// - POST /forge/panel             what Legion's panel on a work item shows (FIT-verified)
+// - POST /forge/job-check         checks a job before the panel saves it (FIT-verified)
 // - POST /forge/assigned          a work item was assigned to a machine (Forge trigger);
 //   Legion starts the run if Jira does not (automation rules, other apps)
 // - POST /forge/comment           a person commented; may answer a machine's question
@@ -40,6 +42,7 @@ import { PRODUCT_NAME } from "./record.ts";
 import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import type { AssignmentWatcher } from "./watcher.ts";
+import type { JobSpec } from "../../protocol/connector.ts";
 
 /** Machine classes = one rovo:agentConnector agent each (manifest names must match). */
 export const MACHINE_CLASSES: Record<string, string> = {
@@ -337,6 +340,85 @@ export function createServer(options: ServerOptions): Express {
       assignedAt: new Date().toISOString(),
     });
     response.status(202).json({ watching: true });
+  });
+
+  // --- the panel on a work item (job form now, run card later) ---------------------
+  // What the panel shows: the machines this site has, the jobs each offers with
+  // their limits, and the work item's latest run with what it is doing now.
+  app.post("/forge/panel", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    const issueKey = (request.body ?? {}).issueKey;
+    if (!creds.tenantId || typeof issueKey !== "string" || !issueKeyPattern.test(issueKey)) {
+      response.status(400).json({ error: "tenant and issueKey are required" });
+      return;
+    }
+    const tenantId = creds.tenantId;
+    const classes = Object.entries(MACHINE_CLASSES)
+      .map(([key, name]) => {
+        const units = store.units(tenantId, key).map((unit) => ({
+          unitId: unit.unitId,
+          label: unit.label,
+          state: options.isOnline?.(tenantId, unit.unitId) === false ? "offline" : unit.state,
+          jobs: unit.jobs.map((job) => job.id),
+        }));
+        // Each job once, as the first unit offering it describes it.
+        const jobs: JobSpec[] = [];
+        for (const unit of store.units(tenantId, key))
+          for (const job of unit.jobs) if (!jobs.some((known) => known.id === job.id)) jobs.push(job);
+        return { key, name, restricted: store.operators(tenantId, key).length > 0, units, jobs };
+      })
+      .filter((machineClass) => machineClass.units.length);
+    const latest = store.runsForIssueSince(tenantId, issueKey, "1970-01-01")[0];
+    const live = jobs.liveState(tenantId, issueKey);
+    const unit = latest?.unitId ? store.unit(tenantId, latest.unitId) : undefined;
+    const steps = latest ? store.runEvents(latest.id).filter((event) => ["job", "progress", "ask", "answer", "help", "helped", "assigned", "queued", "failed", "fault"].includes(event.kind)) : [];
+    response.json({
+      classes,
+      run: latest
+        ? {
+            className: MACHINE_CLASSES[latest.classKey] ?? latest.classKey,
+            classKey: latest.classKey,
+            unit: unit ? { unitId: unit.unitId, label: unit.label } : null,
+            outcome: latest.outcome,
+            live: Boolean(live),
+            queued: live?.queued ?? false,
+            question: live?.question ?? null,
+            help: live?.help ?? null,
+            startedAt: latest.startedAt,
+            endedAt: latest.endedAt,
+            summary: latest.summary,
+            repairIssueKey: latest.repairIssueKey,
+            lastStep: steps.at(-1)?.text ?? null,
+          }
+        : null,
+    });
+  });
+
+  app.post("/forge/job-check", auth, express.json({ limit: "16kb" }), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as Record<string, unknown>;
+    const values = body.values ?? {};
+    if (
+      !creds.tenantId ||
+      typeof body.classKey !== "string" ||
+      !(body.classKey in MACHINE_CLASSES) ||
+      typeof body.job !== "string" ||
+      typeof values !== "object" ||
+      values === null ||
+      Array.isArray(values) ||
+      !Object.values(values).every((value) => typeof value === "string" && value.length <= 100) ||
+      (body.unitId !== undefined && body.unitId !== null && typeof body.unitId !== "string")
+    ) {
+      response.status(400).json({ error: "tenant, classKey, job and values (text) are required" });
+      return;
+    }
+    response.json(
+      jobs.checkJob(creds.tenantId, body.classKey, {
+        job: body.job.slice(0, 64),
+        values: values as Record<string, string>,
+        unitId: (body.unitId as string | undefined) || null,
+      }),
+    );
   });
 
   // A help request (label legion-help) moved to a done status: the job carries on, or stops on Won't Do.

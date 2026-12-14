@@ -8,7 +8,7 @@
 // - back in service only after the unit's self-check passes.
 // It knows nothing about A2A; the executor adapts JobUpdates to A2A events.
 
-import { checkValues, refusalText } from "../../protocol/connector.ts";
+import { checkValues, describeJob, type JobSpec, type JobValues, readAnswer, refusalText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
 import type { JiraClient } from "./jira.ts";
 import { helpDescription, repairDescription, runRecord } from "./record.ts";
@@ -44,6 +44,8 @@ export type StartInput = {
   requesterName?: string | null;
   /** A specific unit the requester asked for (else Legion reads one from the work item, or uses any free unit). */
   unitId?: string | null;
+  /** A reason to refuse before anything else is checked (e.g. a job saved for another machine type). */
+  refusal?: string;
   /** True when Legion started the run itself: questions go out as comments. */
   answerByComment?: boolean;
   jira?: JiraClient;
@@ -166,7 +168,12 @@ export class JobManager {
       : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
     if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
 
-    const refusal = this.checkRequest(input.request, wanted ? [wanted] : units);
+    const refusal = input.refusal ?? this.checkRequest(input.request, wanted ? [wanted] : units);
+    const chosen = this.jobSpec(input.request.job, wanted ? [wanted] : units);
+    if (chosen && !refusal) {
+      const check = checkValues(chosen, input.request.values ?? {}, wanted?.unitId);
+      this.event(runId, "job", `Job: ${chosen.label} (${describeJob(chosen, check.values)})`);
+    }
     if (refusal) {
       this.event(runId, "refused", refusal);
       this.handBack(runId, input);
@@ -274,6 +281,70 @@ export class JobManager {
       reasons.push(refusalText(check, unit.unitId));
     }
     return reasons[0]?.startsWith("Refused:") ? reasons[0] : `Refused: ${reasons[0]}. Nothing ran.`;
+  }
+
+  /** The job a request names, as the first unit offering it describes it. */
+  private jobSpec(jobId: string | undefined, units: StoredUnit[]): JobSpec | undefined {
+    for (const unit of units) {
+      const spec = jobId ? unit.jobs.find((job) => job.id === jobId) : unit.jobs.length === 1 ? unit.jobs[0] : undefined;
+      if (spec) return spec;
+    }
+    return undefined;
+  }
+
+  /**
+   * Checks a job someone wants to save on a work item (the job form), before
+   * anything is assigned. Values arrive as typed in the form; empty means the
+   * connector's default, or a question when it runs. Same limits and the same
+   * words as a refusal on the ticket.
+   */
+  checkJob(
+    tenantId: string,
+    classKey: string,
+    input: { job: string; values: Record<string, string>; unitId?: string | null },
+  ): { ok: true; values: JobValues; sentence: string; missing: string[] } | { ok: false; message: string } {
+    const all = this.store.units(tenantId, classKey);
+    const className = this.className(classKey);
+    const wanted = input.unitId ? all.find((unit) => unit.unitId === input.unitId) : undefined;
+    if (input.unitId && !wanted) return { ok: false, message: `There is no ${className} called "${input.unitId}".` };
+    const units = wanted ? [wanted] : all;
+    if (!units.length) return { ok: false, message: `No ${className} is connected to this site yet.` };
+    const spec = this.jobSpec(input.job, units);
+    if (!spec) return { ok: false, message: `${wanted ? wanted.label : `No ${className}`} offers a job called "${input.job}".` };
+    const values: JobValues = {};
+    for (const [key, raw] of Object.entries(input.values)) {
+      const valueSpec = spec.values[key];
+      if (!valueSpec || !raw.trim()) continue;
+      const value = readAnswer(valueSpec, raw);
+      if (value === undefined) return { ok: false, message: `"${raw.trim()}" isn't a value ${valueSpec.label ?? key} can take.` };
+      values[key] = value;
+    }
+    const refusal = this.checkRequest({ issueKey: "", summary: "", description: "", job: spec.id, values }, units);
+    if (refusal) return { ok: false, message: refusal };
+    const check = checkValues(spec, values, (wanted ?? units[0])!.unitId);
+    const who = wanted ? wanted.label : units.length === 1 ? units[0]!.label : `A free ${className}`;
+    return {
+      ok: true,
+      values,
+      missing: check.missing.map((key) => spec.values[key]?.label ?? key),
+      sentence: `${who} will ${describeJob(spec, check.values)}.`,
+    };
+  }
+
+  /** What a work item's live run is doing right now, for the panel on the work item. */
+  liveState(tenantId: string, issueKey: string):
+    | { runId: string; queued: boolean; unitId: string | null; question: string | null; help: { step: string; issueKey: string | null } | null }
+    | undefined {
+    for (const job of this.jobs.values())
+      if (job.tenantId === tenantId && job.request.issueKey === issueKey)
+        return {
+          runId: job.runId,
+          queued: !job.unitId,
+          unitId: job.unitId ?? null,
+          question: job.waiting ? (job.question ?? null) : null,
+          help: job.help ? { ...job.help } : null,
+        };
+    return undefined;
   }
 
   /** The units a job may run on: the one it asked for, or the whole pool. */

@@ -10,6 +10,7 @@
       "id": "benchmark",
       "label": "Processor benchmark",
       "description": "Hashes data (SHA-256) on several threads for a set time, then attaches the speed for each second and a chart.",
+      "summary": "hash data (SHA-256) for {seconds} s on {threads} {threads:thread|threads}",
       "values": {
         "seconds": { "type": "integer", "label": "Duration", "unit": "s", "min": 1, "max": 60, "default": 10, "help": "How long to run, in seconds." },
         "threads": { "type": "integer", "label": "Threads", "min": 1, "max": 16, "default": 4, "help": "How many processor threads to use." }
@@ -20,6 +21,7 @@
       "id": "power-compare",
       "label": "Mains vs battery comparison",
       "description": "Runs the benchmark on mains power, asks a person to unplug the computer, checks that it really is on battery, and runs it again. Needs a laptop.",
+      "summary": "hash data for {seconds} s on {threads} {threads:thread|threads} on mains power, then ask a person to unplug it and run again on battery",
       "values": {
         "seconds": { "type": "integer", "label": "Duration", "unit": "s", "min": 1, "max": 30, "default": 5, "help": "How long each of the two runs lasts, in seconds." },
         "threads": { "type": "integer", "label": "Threads", "min": 1, "max": 16, "default": 4, "help": "How many processor threads to use." }
