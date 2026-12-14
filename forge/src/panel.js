@@ -138,10 +138,13 @@ export async function postNote(issueKey, paragraphs, appJira) {
     type: "paragraph",
     content: parts.map((part) => (typeof part === "string" ? { type: "text", text: part } : { type: "mention", attrs: { id: part.mention } })),
   }));
+  // Never posted as the person: a person's comment can answer the machine.
   try {
-    await appJira("POST", `/rest/api/3/issue/${q(issueKey)}/comment`, { body: { type: "doc", version: 1, content } });
-  } catch {
+    const response = await appJira("POST", `/rest/api/3/issue/${q(issueKey)}/comment`, { body: { type: "doc", version: 1, content } });
+    if (response.status >= 300) console.error(`[legion] note on ${issueKey} refused`, response.status, JSON.stringify(response.body).slice(0, 300));
+  } catch (error) {
     // The proposal itself is on the work item; the comment only notifies.
+    console.error(`[legion] note on ${issueKey} failed`, String(error));
   }
 }
 
