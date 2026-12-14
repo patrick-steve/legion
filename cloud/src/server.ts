@@ -133,11 +133,34 @@ export function createServer(options: ServerOptions): Express {
       jwksUrl: options.jwksUrl ?? ATLASSIAN_FORGE_JWKS_URL,
     }) as express.RequestHandler);
   // Every verified Forge call brings a fresh app token: keep the newest per site.
+  // Work items whose runs ended without their searchable data get it, at most every
+  // 10 minutes per site, whenever a Forge call brings a fresh app token.
+  const lastCatchUp = new Map<string, number>();
+  const catchUpRunData = (tenantId: string, apiBaseUrl: string | undefined) => {
+    const now = Date.now();
+    if (now - (lastCatchUp.get(tenantId) ?? 0) < 10 * 60_000) return;
+    const token = appTokens.current(tenantId);
+    const base = apiBaseUrl ?? store.tenant(tenantId)?.apiBaseUrl ?? undefined;
+    if (!token || !base) {
+      options.log?.warn({ tenantId, token: Boolean(token), base: Boolean(base) }, "[jobs] run data catch-up skipped");
+      return;
+    }
+    lastCatchUp.set(tenantId, now);
+    const jira = new JiraClient(base, appTokens.source(tenantId, token), options.jiraFetch);
+    void jobs
+      .writeMissingRunData(tenantId, jira)
+      .then((written) => written && options.log?.info({ tenantId, written }, "[jobs] run data written for past runs"))
+      .catch((error) => options.log?.warn({ error: String(error) }, "[jobs] run data catch-up failed"));
+  };
+
   const keepToken: express.RequestHandler = (request, _response, next) => {
     const creds = credentials({
       context: { user: { forgeRemoteContext: (request as ForgeRemoteRequest).forgeRemoteContext } },
     });
-    if (creds.tenantId && creds.systemToken) appTokens.offer(creds.tenantId, creds.systemToken);
+    if (creds.tenantId && creds.systemToken) {
+      appTokens.offer(creds.tenantId, creds.systemToken);
+      catchUpRunData(creds.tenantId, creds.apiBaseUrl);
+    }
     next();
   };
   const auth: express.RequestHandler = (request, response, next) => {
@@ -202,6 +225,17 @@ export function createServer(options: ServerOptions): Express {
       `/a2a/${classKey}`,
       auth,
       express.json({ limit: "2mb" }),
+      // Which A2A calls Jira makes (SendStreamingMessage, GetTask, SubscribeToTask…), with
+      // the task id only: it shows whether Jira ever reads a task after a question.
+      ((request, _response, next) => {
+        const body = (request.body ?? {}) as { method?: unknown; params?: { id?: unknown; message?: { taskId?: unknown } } };
+        const taskId = body.params?.id ?? body.params?.message?.taskId;
+        options.log?.info(
+          { classKey, method: typeof body.method === "string" ? body.method.slice(0, 40) : null, taskId: typeof taskId === "string" ? taskId.slice(0, 64) : null },
+          "[a2a] request",
+        );
+        next();
+      }) as express.RequestHandler,
       jsonRpcHandler({
         requestHandler: handler,
         userBuilder: forgeRemoteUserBuilder,
@@ -327,13 +361,7 @@ export function createServer(options: ServerOptions): Express {
       if (creds.apiBaseUrl) store.upsertTenant(creds.tenantId, { apiBaseUrl: creds.apiBaseUrl });
       options.log?.info({ tenantId: creds.tenantId, minutesLeft: appTokens.minutesLeft(creds.tenantId) }, "[tokens] refreshed");
       // Work items whose runs ended without their searchable data get it now.
-      if (creds.apiBaseUrl && creds.systemToken) {
-        const jira = new JiraClient(creds.apiBaseUrl, appTokens.source(creds.tenantId, creds.systemToken), options.jiraFetch);
-        void jobs
-          .writeMissingRunData(creds.tenantId, jira)
-          .then((written) => written && options.log?.info({ tenantId: creds.tenantId, written }, "[jobs] run data written for past runs"))
-          .catch((error) => options.log?.warn({ error: String(error) }, "[jobs] run data catch-up failed"));
-      }
+      catchUpRunData(creds.tenantId, creds.apiBaseUrl);
     }
     response.status(200).json({});
   });
