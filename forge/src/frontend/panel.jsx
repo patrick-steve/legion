@@ -56,7 +56,7 @@ function time(iso) {
 /** "1–60 s, set by the owner. Default 10." */
 function limitText(spec) {
   const unit = spec.unit ? ` ${spec.unit}` : "";
-  const number = (value) => Number(value).toLocaleString("en-US");
+  const number = (value) => Number(value).toLocaleString("en-US", { maximumFractionDigits: 20 });
   let limit = "";
   if (spec.enum) limit = `One of: ${spec.enum.join(", ")}`;
   else if (spec.min !== undefined && spec.max !== undefined) limit = `${number(spec.min)}–${number(spec.max)}${unit}`;
@@ -143,7 +143,9 @@ function App() {
       const known = (key) => value.classes.find((c) => c.key === key);
       const start = known(saved?.classKey) ?? known(value.assignee?.machineClass) ?? known(value.run?.classKey) ?? value.classes[0];
       setClassKey(start?.key);
-      setJobId(saved?.job ?? start?.jobs[0]?.id);
+      // A saved job the machine no longer offers falls back to its first job.
+      const offered = start?.jobs.some((j) => j.id === saved?.job);
+      setJobId(offered ? saved.job : start?.jobs[0]?.id);
       setUnitId(saved?.unitId ?? "");
       setValues(Object.fromEntries(Object.entries(saved?.values ?? {}).map(([key, v]) => [key, String(v)])));
     });
@@ -258,7 +260,7 @@ function App() {
           {result?.ok && result.missing?.length > 0 && <Text>It will ask for: {result.missing.join(", ")}.</Text>}
           {!live && (
             <ButtonGroup>
-              <Button appearance="primary" isDisabled={busy || !savedClass} onClick={() => assign(saved.classKey)}>
+              <Button appearance="primary" isDisabled={busy || !savedClass || !savedJob} onClick={() => assign(saved.classKey)}>
                 {panel.assignee?.machineClass === saved.classKey ? "Run again" : `Assign to ${savedClass?.name ?? "the machine"}`}
               </Button>
               <Button isDisabled={busy} onClick={() => setEditing(true)}>
@@ -267,6 +269,11 @@ function App() {
             </ButtonGroup>
           )}
           {!savedClass && <Text>No {saved.classKey} is connected right now, so this job can't run yet.</Text>}
+          {savedClass && !savedJob && (
+            <Text>
+              The {savedClass.name} doesn't offer the saved job "{saved.job}" any more. Choose Change job to pick another.
+            </Text>
+          )}
         </Stack>
       )}
 
@@ -325,12 +332,18 @@ function App() {
                     onChange={(option) => setValues({ ...values, [key]: option.value })}
                   />
                 ) : (
+                  // Uncontrolled: a controlled field drops keystrokes when typing fast.
+                  // The key remounts it (empty) when the machine type or job changes.
                   <Textfield
+                    key={`${classKey}-${jobId}-${key}`}
                     id={`legion-value-${key}`}
                     type={spec.type === "integer" || spec.type === "number" ? "number" : "text"}
                     placeholder={spec.default !== undefined ? String(spec.default) : ""}
-                    value={values[key] ?? ""}
-                    onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+                    defaultValue={values[key] ?? ""}
+                    onChange={(event) => {
+                      const text = event.target.value;
+                      setValues((current) => ({ ...current, [key]: text }));
+                    }}
                   />
                 )}
                 <HelperMessage>{limitText(spec)}</HelperMessage>
