@@ -204,7 +204,8 @@ export async function runOnMachineTool(payload, { jira, cloud, accountId }) {
   const saved = await saveJob(issueKey, { classKey: machineClass.key, job: job.id, values, unitId }, { jira, cloud, accountId });
   if (!saved.ok) return fail(saved.message);
 
-  // The run record names the agent: "Claude Code via MCP (AI agent) · approved by <person>".
+  // The run record names the agent: "Claude Code via MCP (AI agent), acting for <person>".
+  // The name is the agent's own label; Jira's history shows the person it acts for.
   const agent = typeof payload?.agentName === "string" && payload.agentName.trim() ? payload.agentName.trim().slice(0, 40) : "An AI agent";
   try {
     await cloud("/forge/agent-assignment", { issueKey, agentName: `${agent} via MCP`, approverAccountId: accountId ?? undefined });

@@ -316,6 +316,23 @@ test("when an AI agent assigned the machine, the record names the agent and the 
   assert.doesNotMatch(comments(fixture, "PLAT-8")[1] ?? "", /AI agent/);
 });
 
+test("a coding agent over MCP acts for the person: the record never claims a per-run approval", async (t) => {
+  const fixture = await setup(t);
+  const announce = await fetch(`${fixture.baseUrl}/forge/agent-assignment`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-test-user": "user-1" },
+    body: JSON.stringify({ issueKey: "PLAT-9", agentName: "Claude Code via MCP" }),
+  });
+  assert.equal(announce.status, 204);
+  const result = await send(fixture, { issueKey: "PLAT-9", user: "user-1" });
+  assert.equal(result.states.at(-1), "COMPLETED");
+  await fixture.legion.jobs.settled();
+  const [record] = comments(fixture, "PLAT-9");
+  assert.match(record ?? "", /Claude Code via MCP \(AI agent\), acting for /);
+  assert.doesNotMatch(record ?? "", /approved by/);
+  assert.match(record ?? "", /"id":"user-1"/);
+});
+
 const jwt = (expiresInMs: number) =>
   `x.${Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + expiresInMs) / 1000) })).toString("base64url")}.y`;
 

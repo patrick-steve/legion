@@ -1,6 +1,7 @@
 // The run record Legion writes onto the work item, and the repair ticket body.
 // Wording rule (user decision, 8 Dec 2026): when an AI agent assigned the
-// machine, the record reads "Assigned by <agent> (AI agent) · approved by <person>".
+// machine, the record reads "Assigned by <agent> (AI agent) · approved by <person>"
+// (Rovo, confirmed per run) or "<agent> via MCP (AI agent), acting for <person>".
 
 import type { Adf } from "./jira.ts";
 import type { Run, RunEvent, StoredUnit } from "./store.ts";
@@ -27,6 +28,9 @@ const HOW: Record<string, string> = {
   LEGION_TRIGGER: "assignment picked up by " + PRODUCT_NAME,
 };
 
+/** Suffix the MCP tools add to an agent's name ("Claude Code via MCP"). Keep in step with forge/src/mcp.js. */
+export const VIA_MCP = " via MCP";
+
 export function assignedByLine(run: Pick<Run, "requestedBy" | "viaAgent" | "requesterKind" | "requesterName">): unknown[] {
   if (run.requesterKind)
     return [
@@ -34,9 +38,13 @@ export function assignedByLine(run: Pick<Run, "requestedBy" | "viaAgent" | "requ
       text(`${run.requesterName ?? "unknown"} (${run.requesterKind === "automation" ? "automation rule" : "app"})`),
     ];
   const person = run.requestedBy ? mention(run.requestedBy) : text("unknown");
-  return run.viaAgent
-    ? [bold("Assigned by: "), text(`${run.viaAgent} (AI agent) · approved by `), person]
-    : [bold("Assigned by: "), person];
+  if (!run.viaAgent) return [bold("Assigned by: "), person];
+  // A coding agent over MCP acts for the person who connected it, without a
+  // per-run confirmation, so it never claims an approval that didn't happen.
+  // Rovo's Dispatcher asks the person to confirm each assignment: "approved by".
+  return run.viaAgent.endsWith(VIA_MCP)
+    ? [bold("Assigned by: "), text(`${run.viaAgent} (AI agent), acting for `), person]
+    : [bold("Assigned by: "), text(`${run.viaAgent} (AI agent) · approved by `), person];
 }
 
 function duration(startIso: string, endIso: string | null): string {

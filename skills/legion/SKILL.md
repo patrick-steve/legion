@@ -15,7 +15,7 @@ Legion's tools are served by Atlassian's MCP server, as the person who connects:
 claude mcp add --transport http legion https://mcp.atlassian.com/forge/a3945661-3935-4f96-8210-6bf87d67909c
 ```
 
-Then run `/mcp`, sign in to Atlassian, pick the site and approve. A site admin must first allow Legion's tools under Atlassian Administration → Apps → Sites → your site → Connected apps → Legion → Tools.
+Then run `/mcp`, sign in to Atlassian, pick the site and approve. Every tool runs as you: the agent can do only what you can do in Jira, Jira's history shows you, and Legion's run record reads "<agent name> via MCP (AI agent), acting for <you>". The agent name is the agent's own label (`agentName`); accountability sits with the person it acts for. A site admin must first allow Legion's tools under Atlassian Administration → Apps → Sites → your site → Connected apps → Legion → Tools.
 
 ## Tools
 
