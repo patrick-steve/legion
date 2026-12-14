@@ -1,8 +1,8 @@
 {
   "name": "legion-bridge",
   "version": "0.2.0",
-  "private": true,
   "description": "Make the machines next to this computer Jira assignees (Legion for Atlassian Jira).",
+  "keywords": ["jira", "atlassian", "rovo", "forge", "test-rig", "machines", "agents"],
   "type": "module",
   "bin": { "legion-bridge": "dist/bridge/src/cli.js" },
   "files": ["dist", "connectors", "README.md"],
