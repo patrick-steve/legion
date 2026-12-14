@@ -307,7 +307,7 @@ export class JobManager {
     this.event(
       job.runId,
       "suggest",
-      `Suggested by ${input.agentName} (AI agent)${forWhom}: ${input.answer}${input.reason ? `. Reason: ${input.reason}` : ""}. Waiting for a person to approve.`,
+      `Suggested by ${input.agentName} (AI agent)${forWhom}: ${input.answer.replace(/[.\s]+$/, "")}${input.reason ? `. Reason: ${input.reason.replace(/[.\s]+$/, "")}` : ""}. Waiting for a person to approve.`,
     );
     return { ok: true, question: job.question ?? "" };
   }

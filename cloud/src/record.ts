@@ -98,12 +98,13 @@ export function runRecord(input: {
   ];
   if (run.repairIssueKey)
     lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
-  const steps = events
-    .filter((event) =>
-      ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
-    )
-    .slice(-15)
-    .map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);
+  const shown = events.filter((event) =>
+    ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
+  );
+  // The job line (what was approved) always stays, however long the run.
+  const job = shown.find((event) => event.kind === "job");
+  const recent = shown.slice(-15);
+  const steps = (job && !recent.includes(job) ? [job, ...recent.slice(1)] : recent).map((event) => [text(`${event.at.slice(11, 19)}  ${event.text}`)]);
   return doc(
     paragraph(bold(`🛠️ ${PRODUCT_NAME} run record`)),
     bullets(lines),

@@ -74,7 +74,9 @@ async function solve(caseDir, settings, report) {
   const run = await foam("icoFoam", caseDir, (line) => {
     log.line(line);
     const fraction = log.lastTime / settings.endTime;
-    if (report && fraction >= nextReport && fraction < 1) {
+    // Report after the step's Courant line, not on its "Time =" line, or the
+    // Courant number shown is the one from before this step (it read 0 live).
+    if (report && /Courant Number/.test(line) && fraction >= nextReport && fraction < 1) {
       say("progress", `Solving: t = ${round(log.lastTime)} s of ${settings.endTime} s (${Math.round(fraction * 100)}%), Courant max ${round(log.courantMax)}`);
       while (nextReport <= fraction)
         nextReport += 0.1;
