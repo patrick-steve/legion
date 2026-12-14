@@ -247,7 +247,15 @@ function App() {
       const result = await invoke("removeMachine", { unitId });
       setRemoveNote({ ok: result?.ok !== false, text: result?.message ?? "" });
       setRemoving(undefined);
-      load();
+      // Drop the row at once; the reload that follows confirms it.
+      if (result?.ok !== false)
+        setOverview((current) =>
+          current && {
+            ...current,
+            classes: current.classes.map((machineClass) => ({ ...machineClass, units: machineClass.units.filter((unit) => unit.unitId !== unitId) })),
+          },
+        );
+      setTimeout(load, 500);
     } catch (reason) {
       setError(String(reason?.message ?? reason));
     } finally {
