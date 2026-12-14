@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getRunResultTool, listMachinesTool, parseValues, runOnMachineTool, suggestAnswerTool } from "../src/mcp.js";
+import { getMachineHistoryTool, getRunResultTool, listMachinesTool, parseValues, runOnMachineTool, suggestAnswerTool } from "../src/mcp.js";
 
 const SIM = { accountId: "agent-sim", accountType: "app", displayName: "Simulation Server", active: true };
 const CAVITY = {
@@ -277,4 +277,47 @@ test("suggest_answer needs a reason, and only suggests: a person approves before
   const comment = f.calls.find((c) => c.app && c.path === "/rest/api/3/issue/PLAT-7/comment");
   assert.ok(comment, "posted as Legion, so it is never read as the person's own answer");
   assert.match(comment.body.body.content[0].content[2].text, /suggests an answer to the machine's question: A/);
+});
+
+test("get_machine_history: a machine's runs on work items the person can see, newest first, with who started them", async () => {
+  const calls = [];
+  const jira = async (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === "/rest/api/3/serverInfo") return { status: 200, body: { baseUrl: "https://site.example" } };
+    // Jira returns only the work items this person may see.
+    if (path === "/rest/api/3/issue/bulkfetch")
+      return { status: 200, body: { issues: [{ key: "PLAT-7", fields: { summary: "Cavity at Re 1000" } }, { key: "PLAT-8", fields: { summary: "Mesh study" } }] } };
+    if (path === "/rest/api/3/user?accountId=user-1") return { status: 200, body: { displayName: "Pat" } };
+    return { status: 404 };
+  };
+  const cloud = async (path, body) => {
+    calls.push({ cloud: path, body });
+    return {
+      machine: { unitId: "cfd-01", label: "CFD Server 1", type: "Simulation Server", state: "ready", reason: null },
+      runs: [
+        { issueKey: "PLAT-7", outcome: "Done", job: "Lid-driven cavity flow (run …)", summary: "Ran to t = 0.5 s", endedAt: "2026-12-14T09:00:00.000Z", by: "user-1", agent: "Coding agent via MCP", repairIssueKey: null },
+        { issueKey: "SECRET-1", outcome: "Failed", job: "x", summary: "secret", endedAt: "2026-12-13T09:00:00.000Z", by: "user-9", agent: null, repairIssueKey: null },
+        { issueKey: "PLAT-8", outcome: "Failed", job: "y", summary: "blew up", endedAt: "2026-12-12T09:00:00.000Z", by: "user-1", agent: null, repairIssueKey: "PLAT-90" },
+      ],
+    };
+  };
+  const result = await getMachineHistoryTool({ machine: "CFD Server 1", limit: 5 }, { jira, cloud });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.find((call) => call.cloud)?.body, { machine: "CFD Server 1", limit: 5 });
+  assert.deepEqual(result.runs.map((run) => run.issueKey), ["PLAT-7", "PLAT-8"]);
+  assert.equal(result.runs[0].startedBy, "Coding agent via MCP (AI agent), approved by Pat");
+  assert.equal(result.runs[1].startedBy, "Pat");
+  assert.equal(result.runs[1].repairWorkItem, "PLAT-90");
+  assert.equal(result.runs[0].url, "https://site.example/browse/PLAT-7");
+  assert.equal(result.message, "CFD Server 1's last 2 runs, newest first. 1 more is on work items you can't see.");
+  assert.ok(!JSON.stringify(result).includes("secret"), "nothing from a work item the person can't see");
+  assert.match(result.search, /legionRanOn = "cfd-01"/);
+
+  const unknown = await getMachineHistoryTool({ machine: "toaster" }, {
+    jira,
+    cloud: async () => {
+      throw Object.assign(new Error("404"), { status: 404, body: JSON.stringify({ error: 'There is no machine called "toaster".' }) });
+    },
+  });
+  assert.deepEqual(unknown, { ok: false, message: 'There is no machine called "toaster".' });
 });

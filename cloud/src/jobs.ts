@@ -10,8 +10,8 @@
 
 import { checkValues, describeJob, type JobSpec, type JobValues, readAnswer, refusalText, unreadableText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
-import type { JiraClient } from "./jira.ts";
-import { helpDescription, repairDescription, runRecord } from "./record.ts";
+import { type JiraClient, JiraError } from "./jira.ts";
+import { helpDescription, repairDescription, RUN_PROPERTY, runProperty, runRecord } from "./record.ts";
 import type { Run, Store, StoredUnit } from "./store.ts";
 
 export interface BridgeLink {
@@ -772,6 +772,43 @@ export class JobManager {
       events: this.store.runEvents(runId),
     });
     this.background(jira.addComment(run.issueKey, record), "run record", { tenantId: run.tenantId, issueKey: run.issueKey });
+    // The same facts as searchable data on the work item (JQL: legionMachine, legionOutcome…).
+    this.background(this.writeRunData(run.tenantId, run.issueKey, jira), "run data", { tenantId: run.tenantId, issueKey: run.issueKey });
+  }
+
+  /** Writes a work item's searchable run data from its finished runs, and notes which runs it includes. */
+  async writeRunData(tenantId: string, issueKey: string, jira: JiraClient): Promise<void> {
+    const finished = this.store
+      .runsForIssueSince(tenantId, issueKey, "1970-01-01")
+      .filter((run) => ["completed", "failed", "rejected", "canceled"].includes(run.outcome));
+    const latest = finished[0];
+    if (!latest) return;
+    const unit = latest.unitId ? this.store.unit(tenantId, latest.unitId) : undefined;
+    const data = runProperty({ run: latest, unit, className: this.className(latest.classKey), events: this.store.runEvents(latest.id), finished });
+    await jira.setProperty(issueKey, RUN_PROPERTY, data);
+    this.store.markIndexed(tenantId, issueKey, finished.map((run) => run.id));
+  }
+
+  /**
+   * Work items whose runs ended before their data could be written (an older
+   * Legion, or Jira was unreachable) get it now, a few at a time. Called when
+   * a fresh app token arrives (at least hourly).
+   */
+  async writeMissingRunData(tenantId: string, jira: JiraClient, limit = 25): Promise<number> {
+    let written = 0;
+    for (const issueKey of this.store.unindexedIssues(tenantId, limit)) {
+      try {
+        await this.writeRunData(tenantId, issueKey, jira);
+        written++;
+      } catch (error) {
+        // A deleted work item, or no permission: don't retry it every hour.
+        if (error instanceof JiraError && (error.status === 404 || error.status === 403)) {
+          const runs = this.store.runsForIssueSince(tenantId, issueKey, "1970-01-01").map((run) => run.id);
+          this.store.markIndexed(tenantId, issueKey, runs);
+        } else this.log.warn({ issueKey, error: String(error) }, "[jobs] run data not written");
+      }
+    }
+    return written;
   }
 
   // --- answers, cancel, disconnects -------------------------------------------

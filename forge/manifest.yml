@@ -106,6 +106,7 @@ modules:
         - run_on_machine
         - get_run_result
         - suggest_answer
+        - get_machine_history
   action:
     - key: list_machines
       name: List machines
@@ -115,6 +116,24 @@ modules:
         type (Test Rig, Simulation Server, Computer), whether each is free, and the
         jobs each type runs with every value's owner-set limits and default. Call
         this before run_on_machine.
+    - key: get_machine_history
+      name: Get a machine's history
+      function: mcp-machine-history-fn
+      actionVerb: GET
+      description: A machine's recent runs, newest first, on work items you can see
+        - the job, the outcome and result, and who or which agent started it. Read
+        it before proposing a run, or when a machine fails.
+      inputs:
+        machine:
+          title: Machine
+          type: string
+          required: true
+          description: The machine's id or name from list_machines, such as cfd-01.
+        limit:
+          title: How many runs
+          type: number
+          required: false
+          description: At most 50. Default 20.
     - key: run_on_machine
       name: Propose a job on a machine
       function: mcp-run-on-machine-fn
@@ -248,6 +267,42 @@ modules:
           required: false
           description: Only when the person asks for a particular unit, its id or
             name from list-machines (such as cfd-02). Leave empty to use any free unit.
+  # Each work item's latest run, as data Jira indexes for JQL, e.g.
+  #   legionMachine = "cfd-01" AND legionOutcome = "Failed"
+  #   legionRanOn = "cfd-02" AND legionRanAt >= -7d
+  # Legion Cloud writes it (issue property "legion-run") when a run ends.
+  jira:entityProperty:
+    - key: legion-run-index
+      entityType: issue
+      propertyKey: legion-run
+      values:
+        - path: machine
+          type: string
+          searchAlias: legionMachine
+        - path: machines
+          type: string
+          searchAlias: legionRanOn
+        - path: machineType
+          type: string
+          searchAlias: legionMachineType
+        - path: outcome
+          type: string
+          searchAlias: legionOutcome
+        - path: job
+          type: string
+          searchAlias: legionJob
+        - path: endedAt
+          type: date
+          searchAlias: legionRanAt
+        - path: by
+          type: user
+          searchAlias: legionRequestedBy
+        - path: agent
+          type: string
+          searchAlias: legionAgent
+        - path: runs
+          type: number
+          searchAlias: legionRuns
   jira:adminPage:
     - key: legion-admin
       title: Legion machines
@@ -325,6 +380,8 @@ modules:
       handler: index.getRunResultTool_
     - key: mcp-suggest-answer-fn
       handler: index.suggestAnswerTool_
+    - key: mcp-machine-history-fn
+      handler: index.getMachineHistoryTool_
   # Jira calls these for the agentConnector agents (A2A JSON-RPC).
   endpoint:
     - key: legion-refresh

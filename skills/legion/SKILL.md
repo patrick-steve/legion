@@ -27,17 +27,19 @@ Then run `/mcp`, sign in to Atlassian, pick the site and approve. Every tool run
 | `run_on_machine` | Propose a job: `machineType`, `job`, `values` (a JSON object), `reason`, and `issueKey` — or `projectKey` + `summary` to create the work item. Optional: `unit` to insist on one machine, `agentName` (your name, recorded as "<name> via MCP"). It runs once a person approves it. |
 | `get_run_result` | Read where a work item is: `status` (Waiting for approval, Declined, Running, Waiting for an answer, Done …), `finished`, `result`, `steps`, `question`, any `suggestion`, and `attachments` (small text files such as CSVs and logs come back inline). |
 | `suggest_answer` | Suggest an answer to the machine's question: `issueKey`, `answer`, `reason` (from the run's results). A person approves it, or gives their own answer. |
+| `get_machine_history` | A machine's recent runs, newest first (`machine`: its id or name; optional `limit`): the job, the outcome and result, who or which agent started it, and any repair work item. Only runs on work items the user can see. |
 
 ## How to work
 
 1. **Call `list_machines` first.** Use only machine types, jobs and value keys it returns. Never guess a work item key.
-2. **Stay inside the limits.** Each value has the owner's `min`/`max`. A value outside them is refused with a sentence like "Refused: Reynolds number 5,000 is over the Simulation Server's limit (1–2,000), set by its owner. Nothing ran. Only the owner can raise it." Do not retry around a refusal: tell the user, and that only the machine's owner can change the limit.
-3. **Put the run on a work item.** Use the work item the user is working on. If there is none, create one with a summary that says what is being run and why.
-4. **Say why, then wait for the person.** Give `reason` in a sentence the person can judge. `run_on_machine` returns `status: "Waiting for approval"`: tell the user, give them the link, and don't propose the same run again. Call `get_run_result` every 30–60 seconds; once approved, every 15–30 seconds until `finished` is true. Runs can take minutes or hours. If it comes back `Declined`, ask the user what to change.
-5. **If the machine asks a question** (`status: "Waiting for an answer"`), answer it only when you can explain why from the run's results (the log, the numbers, the attached files): call `suggest_answer` with the answer and that reason, then tell the user it is waiting for their approval. If you can't tell, don't guess: tell the user the question and let them answer.
-6. **If it needs help** (`status: "Needs help"`), a person has to do something at the machine with their hands. Only a person can do it and mark it Done. Tell the user what the machine asked for; never mark a help request Done.
-7. **When it fails, read before you retry.** Look at `result`, the last `steps` and the attached text files, explain the cause, change what caused it (code, values), then propose the run again on the same work item, with the cause as your reason.
-8. **Report with the link.** Give the user the work item `url`, the result, and the names of the files the machine attached (images are viewed in Jira).
+2. **Stay inside the limits.** Each value has a `min`/`max`, set by the machine's owner or narrowed by a Jira admin. A value outside them is refused with a sentence like "Refused: Reynolds number 5,000 is over the Simulation Server's limit (1–2,000), set by its owner. Nothing ran. Only the owner can raise it." Do not retry around a refusal: tell the user who the sentence says can change the limit.
+3. **Check what the machine did before.** Before proposing a run, or when one fails, call `get_machine_history` for that machine: a similar run may already have failed, or passed with other values.
+4. **Put the run on a work item.** Use the work item the user is working on. If there is none, create one with a summary that says what is being run and why.
+5. **Say why, then wait for the person.** Give `reason` in a sentence the person can judge. `run_on_machine` returns `status: "Waiting for approval"`: tell the user, give them the link, and don't propose the same run again. Call `get_run_result` every 30–60 seconds; once approved, every 15–30 seconds until `finished` is true. Runs can take minutes or hours. If it comes back `Declined`, ask the user what to change.
+6. **If the machine asks a question** (`status: "Waiting for an answer"`), answer it only when you can explain why from the run's results (the log, the numbers, the attached files): call `suggest_answer` with the answer and that reason, then tell the user it is waiting for their approval. If you can't tell, don't guess: tell the user the question and let them answer.
+7. **If it needs help** (`status: "Needs help"`), a person has to do something at the machine with their hands. Only a person can do it and mark it Done. Tell the user what the machine asked for; never mark a help request Done.
+8. **When it fails, read before you retry.** Look at `result`, the last `steps` and the attached text files, explain the cause, change what caused it (code, values), then propose the run again on the same work item, with the cause as your reason.
+9. **Report with the link.** Give the user the work item `url`, the result, and the names of the files the machine attached (images are viewed in Jira).
 
 ## Example
 

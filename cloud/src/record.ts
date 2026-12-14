@@ -30,6 +30,67 @@ const HOW: Record<string, string> = {
   LEGION_TRIGGER: "assignment picked up by " + PRODUCT_NAME,
 };
 
+/**
+ * The latest run's facts as data on the work item (issue property "legion-run"),
+ * which Legion's manifest indexes for JQL: legionMachine = "cfd-01" AND
+ * legionOutcome = "Failed". `machines` keeps every machine the work item ran on.
+ */
+export const RUN_PROPERTY = "legion-run";
+
+export const STATE_WORDS: Record<string, string> = {
+  completed: "Done",
+  failed: "Failed",
+  rejected: "Not run",
+  canceled: "Canceled",
+  running: "Running",
+  "waiting-for-input": "Waiting for an answer",
+  "needs-help": "Needs help",
+};
+
+/** Jira's date format for indexed properties: 2026-12-15T03:04:05.123+0000. */
+const jiraDate = (iso: string | null) => (iso ? iso.replace(/Z$/, "+0000") : null);
+
+export type RunProperty = {
+  runId: string;
+  machine: string | null;
+  machineName: string | null;
+  machineType: string;
+  outcome: string;
+  job: string | null;
+  summary: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  by: string | null;
+  agent: string | null;
+  repair: string | null;
+  machines: string[];
+  runs: number;
+};
+
+/** The work item's data from its finished runs (newest first): the latest run's facts, plus every machine and the count. */
+export function runProperty(input: { run: Run; unit?: StoredUnit; className: string; events: RunEvent[]; finished: Run[] }): RunProperty {
+  const { run, unit } = input;
+  const machines = [...new Set(input.finished.map((each) => each.unitId).filter((id): id is string => Boolean(id)))].reverse();
+  const jobLine = input.events.find((event) => event.kind === "job")?.text.replace(/^Job: /, "");
+  return {
+    runId: run.id,
+    machine: unit?.unitId ?? run.unitId,
+    machineName: unit?.label ?? null,
+    machineType: input.className,
+    outcome: STATE_WORDS[run.outcome] ?? run.outcome,
+    // The job's name, without its values ("Lid-driven cavity flow").
+    job: jobLine ? jobLine.replace(/ \(.*$/, "") : null,
+    summary: run.summary ? run.summary.slice(0, 250) : null,
+    startedAt: jiraDate(run.startedAt),
+    endedAt: jiraDate(run.endedAt),
+    by: run.requestedBy,
+    agent: run.viaAgent,
+    repair: run.repairIssueKey,
+    machines: machines.slice(-50),
+    runs: input.finished.length,
+  };
+}
+
 /** Suffix the MCP tools add to an agent's name ("Claude Code via MCP"). Keep in step with forge/src/mcp.js. */
 export const VIA_MCP = " via MCP";
 

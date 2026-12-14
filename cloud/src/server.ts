@@ -41,7 +41,7 @@ import {
   normalizeCode,
   showCode,
 } from "./pairing.ts";
-import { PRODUCT_NAME, VIA_MCP } from "./record.ts";
+import { PRODUCT_NAME, STATE_WORDS, VIA_MCP } from "./record.ts";
 import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import type { AssignmentWatcher } from "./watcher.ts";
@@ -324,6 +324,14 @@ export function createServer(options: ServerOptions): Express {
     if (creds.tenantId) {
       if (creds.apiBaseUrl) store.upsertTenant(creds.tenantId, { apiBaseUrl: creds.apiBaseUrl });
       options.log?.info({ tenantId: creds.tenantId, minutesLeft: appTokens.minutesLeft(creds.tenantId) }, "[tokens] refreshed");
+      // Work items whose runs ended without their searchable data get it now.
+      if (creds.apiBaseUrl && creds.systemToken) {
+        const jira = new JiraClient(creds.apiBaseUrl, appTokens.source(creds.tenantId, creds.systemToken), options.jiraFetch);
+        void jobs
+          .writeMissingRunData(creds.tenantId, jira)
+          .then((written) => written && options.log?.info({ tenantId: creds.tenantId, written }, "[jobs] run data written for past runs"))
+          .catch((error) => options.log?.warn({ error: String(error) }, "[jobs] run data catch-up failed"));
+      }
     }
     response.status(200).json({});
   });
@@ -450,6 +458,49 @@ export function createServer(options: ServerOptions): Express {
             ...(detail ? { steps: steps.slice(-100).map((event) => ({ at: event.at, kind: event.kind, text: event.text })) } : {}),
           }
         : null,
+    });
+  });
+
+  // One machine's recent runs, newest first (MCP get_machine_history). Forge shows an
+  // agent only the runs on work items its person can see.
+  app.post("/forge/machine-history", auth, express.json(), (request, response) => {
+    const creds = forgeCredentials(request);
+    const body = (request.body ?? {}) as { machine?: unknown; limit?: unknown };
+    if (!creds.tenantId || typeof body.machine !== "string" || !body.machine.trim()) {
+      response.status(400).json({ error: "Name the machine, such as cfd-01 or CFD Server 1 (from list_machines)." });
+      return;
+    }
+    const all = store.units(creds.tenantId);
+    const unit = findUnit(all, body.machine, undefined);
+    if (!unit) {
+      const names = all.map((candidate) => `${candidate.label} (${candidate.unitId})`).join(", ");
+      response.status(404).json({ error: `There is no machine called "${body.machine.slice(0, 40)}".${names ? ` Machines: ${names}.` : ""}` });
+      return;
+    }
+    const limit = typeof body.limit === "number" && body.limit > 0 ? Math.min(Math.floor(body.limit), 50) : 20;
+    const runs = store.runsForUnit(creds.tenantId, unit.unitId, limit).map((run) => {
+      const job = store.runEvents(run.id).find((event) => event.kind === "job")?.text.replace(/^Job: /, "") ?? null;
+      return {
+        issueKey: run.issueKey,
+        outcome: STATE_WORDS[run.outcome] ?? run.outcome,
+        job,
+        summary: run.summary,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt,
+        by: run.requestedBy,
+        agent: run.viaAgent,
+        repairIssueKey: run.repairIssueKey,
+      };
+    });
+    response.json({
+      machine: {
+        unitId: unit.unitId,
+        label: unit.label,
+        type: MACHINE_CLASSES[unit.classKey] ?? unit.classKey,
+        state: options.isOnline?.(creds.tenantId, unit.unitId) === false ? "offline" : unit.state,
+        reason: unit.reason,
+      },
+      runs,
     });
   });
 

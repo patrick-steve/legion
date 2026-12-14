@@ -149,6 +149,8 @@ export class Store {
       ["requester_kind", "TEXT"],
       ["requester_name", "TEXT"],
       ["acting_for", "TEXT"],
+      // When the work item's searchable run data ("legion-run") last included this run.
+      ["indexed_at", "TEXT"],
     ] as const)
       if (!columns.has(name)) this.db.exec(`ALTER TABLE runs ADD COLUMN ${name} ${type}`);
     // Protocol 2: each unit's connector id and its jobs (with their hard limits), as JSON.
@@ -473,6 +475,24 @@ export class Store {
   }
 
   /** Runs for one work item that started at or after `sinceIso` (newest first). */
+  /** Work items with finished runs whose searchable data isn't on the work item yet (oldest first). */
+  unindexedIssues(tenantId: string, limit = 50): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT issue_key, MIN(started_at) AS first FROM runs
+           WHERE tenant_id = ? AND indexed_at IS NULL AND outcome IN ('completed', 'failed', 'rejected', 'canceled')
+           GROUP BY issue_key ORDER BY first LIMIT ?`,
+        )
+        .all(tenantId, limit) as Row[]
+    ).map((row) => String(row.issue_key));
+  }
+
+  markIndexed(tenantId: string, issueKey: string, runIds: string[], now = new Date()): void {
+    const statement = this.db.prepare("UPDATE runs SET indexed_at = ? WHERE tenant_id = ? AND issue_key = ? AND id = ?");
+    for (const id of runIds) statement.run(now.toISOString(), tenantId, issueKey, id);
+  }
+
   runsForIssueSince(tenantId: string, issueKey: string, sinceIso: string): Run[] {
     return (
       this.db

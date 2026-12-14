@@ -112,6 +112,23 @@ export class JiraClient {
     }
   }
 
+  /** Sets an issue property (an app's data on the work item; indexed for JQL when the app declares it). */
+  async setProperty(issueKey: string, propertyKey: string, value: unknown): Promise<void> {
+    await this.request("PUT", `/rest/api/3/issue/${encodeURIComponent(issueKey)}/properties/${encodeURIComponent(propertyKey)}`, value);
+  }
+
+  async getProperty(issueKey: string, propertyKey: string): Promise<unknown> {
+    try {
+      const body = (await this.request("GET", `/rest/api/3/issue/${encodeURIComponent(issueKey)}/properties/${encodeURIComponent(propertyKey)}`)) as {
+        value?: unknown;
+      };
+      return body.value;
+    } catch (error) {
+      if (error instanceof JiraError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
   async addComment(issueKey: string, body: Adf): Promise<string> {
     const result = (await this.request(
       "POST",

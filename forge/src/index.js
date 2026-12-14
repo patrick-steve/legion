@@ -2,7 +2,7 @@
 import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
 import ResolverModule from "@forge/resolver";
 import { assignToMachine, listMachines } from "./machines.js";
-import { getRunResultTool, listMachinesTool, runOnMachineTool, suggestAnswerTool } from "./mcp.js";
+import { getMachineHistoryTool, getRunResultTool, listMachinesTool, runOnMachineTool, suggestAnswerTool } from "./mcp.js";
 import { answerQuestion, approveRun, assignMachine, clearJob, declineRun, loadPanel, saveJob } from "./panel.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
 
@@ -90,6 +90,7 @@ export const runOnMachineTool_ = tool("run_on_machine", (payload, context) =>
 export const suggestAnswerTool_ = tool("suggest_answer", (payload, context) =>
   suggestAnswerTool(payload, { jira: jiraClient(true), appJira: jiraClient(false), cloud, accountId: accountOf(payload, context) }),
 );
+export const getMachineHistoryTool_ = tool("get_machine_history", (payload) => getMachineHistoryTool(payload, { jira: jiraClient(true), cloud }));
 export const getRunResultTool_ = tool("get_run_result", (payload) => getRunResultTool(payload, { jira: jiraClient(true), jiraText, cloud }));
 
 // --- Jira event triggers -------------------------------------------------------

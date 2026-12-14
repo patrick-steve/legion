@@ -1,6 +1,6 @@
 // Legion's tools for any coding agent, served through Atlassian's MCP server
 // (rovo:mcp in manifest.yml): list_machines, run_on_machine, get_run_result,
-// suggest_answer.
+// suggest_answer, get_machine_history.
 //
 // "Agents propose. People approve." (user decision, 14 Dec 2026): an agent's
 // run, and its answer to a machine's question, wait on the work item until a
@@ -393,5 +393,73 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
       : run.saving && FINISHED.has(run.outcome)
         ? { next: "The machine has finished; its files are still being attached. Call get_run_result again in a few seconds." }
         : { next: "Still going. Call get_run_result again in 15–30 seconds." }),
+  };
+}
+
+/**
+ * A machine's recent runs, newest first: what it ran, for which work item, how
+ * it ended, and who or which agent started it. Read it before proposing a run
+ * ("did this case already blow up at this time step?") or when a machine
+ * fails ("what changed since its last good run?"). Only runs on work items the
+ * person can see in Jira are returned.
+ */
+export async function getMachineHistoryTool(payload, { jira, cloud }) {
+  const machine = typeof payload?.machine === "string" ? payload.machine.trim().slice(0, 80) : "";
+  if (!machine) return { ok: false, message: "Name the machine, such as cfd-01 or CFD Server 1 (from list_machines)." };
+  const limit = Number.isFinite(Number(payload?.limit)) && Number(payload.limit) > 0 ? Math.min(Number(payload.limit), 50) : 20;
+  let history;
+  try {
+    history = await cloud("/forge/machine-history", { machine, limit });
+  } catch (error) {
+    if (error.status === 404 || error.status === 400) {
+      let message = `There is no machine called "${machine}".`;
+      try {
+        message = JSON.parse(error.body).error ?? message;
+      } catch {}
+      return { ok: false, message };
+    }
+    throw error;
+  }
+
+  // Jira, as the person, decides which of those work items they may see.
+  const keys = [...new Set(history.runs.map((run) => run.issueKey))];
+  const visible = new Map();
+  if (keys.length) {
+    const fetched = await jira("POST", "/rest/api/3/issue/bulkfetch", { issueIdsOrKeys: keys, fields: ["summary"] });
+    for (const issue of fetched.status < 300 ? (fetched.body?.issues ?? []) : []) visible.set(issue.key, issue.fields?.summary ?? "");
+  }
+  const base = await siteUrl(jira);
+  const names = new Map();
+  for (const id of [...new Set(history.runs.filter((run) => visible.has(run.issueKey)).map((run) => run.by).filter(Boolean))].slice(0, 10)) {
+    const user = await jira("GET", `/rest/api/3/user?accountId=${q(id)}`);
+    if (user.status < 300 && typeof user.body?.displayName === "string") names.set(id, user.body.displayName);
+  }
+  const runs = history.runs
+    .filter((run) => visible.has(run.issueKey))
+    .map((run) => ({
+      issueKey: run.issueKey,
+      workItem: visible.get(run.issueKey),
+      ...(base ? { url: `${base}/browse/${run.issueKey}` } : {}),
+      outcome: run.outcome,
+      job: run.job,
+      result: run.summary,
+      ended: run.endedAt,
+      startedBy: run.agent
+        ? `${run.agent} (AI agent)${run.by ? `, approved by ${names.get(run.by) ?? "a person"}` : ""}`
+        : (names.get(run.by) ?? (run.by ? "a person" : "an automation rule or app")),
+      ...(run.repairIssueKey ? { repairWorkItem: run.repairIssueKey } : {}),
+    }));
+  const hidden = history.runs.length - runs.length;
+  const { machine: unit } = history;
+  return {
+    ok: true,
+    machine: { id: unit.unitId, name: unit.label, type: unit.type, state: unit.state, ...(unit.reason ? { reason: unit.reason } : {}) },
+    runs,
+    message: runs.length
+      ? `${unit.label}'s last ${runs.length} run${runs.length === 1 ? "" : "s"}, newest first.${hidden ? ` ${hidden} more ${hidden === 1 ? "is" : "are"} on work items you can't see.` : ""}`
+      : hidden
+        ? `${unit.label}'s recent runs are all on work items you can't see.`
+        : `${unit.label} hasn't run anything yet.`,
+    search: `In Jira, search for every work item that ran on it with JQL: legionRanOn = "${unit.unitId}"`,
   };
 }

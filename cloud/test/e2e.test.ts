@@ -26,6 +26,7 @@ function fakeJira() {
   const calls: JiraCall[] = [];
   /** Jobs saved by Legion's panel, by work item (the "legion-job" issue property). */
   const savedJobs: Record<string, unknown> = {};
+  const properties: Record<string, unknown> = {};
   let nextIssue = 100;
   const json = (value: unknown, status = 200) =>
     new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -36,6 +37,16 @@ function fakeJira() {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "");
     calls.push({ method, path, body, token });
+    // Issue properties Legion writes (the "legion-run" data JQL searches).
+    const property = /^\/rest\/api\/3\/issue\/([^/]+)\/properties\/([^/?]+)$/.exec(path);
+    if (property) {
+      const id = `${decodeURIComponent(property[1]!)}|${decodeURIComponent(property[2]!)}`;
+      if (method === "PUT") {
+        properties[id] = body;
+        return new Response(null, { status: 200 });
+      }
+      return id in properties ? json({ key: property[2], value: properties[id] }) : json({ errorMessages: ["not found"] }, 404);
+    }
     if (method === "GET" && path.startsWith("/rest/api/3/issue/") && !path.includes("createmeta")) {
       const key = decodeURIComponent(path.split("/")[5]?.split("?")[0] ?? "");
       const summaries: Record<string, string> = {
@@ -80,7 +91,7 @@ function fakeJira() {
       return json({ permissions: { ADMINISTER: { havePermission: true } } });
     return json({ error: "unexpected" }, 404);
   }) as typeof fetch;
-  return { calls, fetchImpl, savedJobs };
+  return { calls, fetchImpl, savedJobs, properties };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -227,6 +238,22 @@ test("a ticket assigned to a machine class runs on a unit and gets a run record"
     "result file attached to the work item",
   );
   assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+
+  // The same facts as searchable data on the work item (JQL: legionMachine = "rig-01" AND legionOutcome = "Done").
+  await waitFor(() => "PLAT-1|legion-run" in fixture.jira.properties);
+  const data = fixture.jira.properties["PLAT-1|legion-run"] as Record<string, unknown>;
+  assert.equal(data.machine, "rig-01");
+  assert.equal(data.machineName, "Test rig 1");
+  assert.equal(data.machineType, "Test Rig");
+  assert.equal(data.outcome, "Done");
+  assert.equal(data.by, "user-1");
+  assert.match(String(data.endedAt), /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+0000$/);
+  assert.deepEqual([data.machines, data.runs], [["rig-01"], 1]);
+
+  // A second run on the same work item adds to its history.
+  await send(fixture, { issueKey: "PLAT-1" });
+  await fixture.legion.jobs.settled();
+  await waitFor(() => (fixture.jira.properties["PLAT-1|legion-run"] as { runs: number }).runs === 2);
 });
 
 test("the machine asks a question in Jira and resumes with the reply", async (t) => {
@@ -1386,4 +1413,53 @@ test("a machine name claimed from another computer waits for approval again, and
   assert.equal(fixture.legion.store.unit(TENANT, "cfd-09"), undefined);
   const again = await admin(fixture, "decline", { unitId: "cfd-09" });
   assert.equal(again.status, 404);
+});
+
+test("a machine's history: its runs newest first, found by its id or its name", async (t) => {
+  const fixture = await setup(t);
+  await send(fixture, { issueKey: "PLAT-1" });
+  await send(fixture, { issueKey: "PLAT-3" }); // a fault: repair ticket raised
+  await fixture.legion.jobs.settled();
+  const history = await post(fixture, "/forge/machine-history", { machine: "Test rig 1" });
+  assert.deepEqual(history.machine, { unitId: "rig-01", label: "Test rig 1", type: "Test Rig", state: "out-of-service", reason: "Motor stalled" });
+  assert.deepEqual(history.runs.map((run: any) => [run.issueKey, run.outcome, run.repairIssueKey]), [
+    ["PLAT-3", "Failed", "PLAT-100"],
+    ["PLAT-1", "Done", null],
+  ]);
+  assert.equal(history.runs[1].by, "user-1");
+  const byId = await post(fixture, "/forge/machine-history", { machine: "rig-01", limit: 1 });
+  assert.equal(byId.runs.length, 1);
+  const unknown = await fetch(`${fixture.baseUrl}/forge/machine-history`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ machine: "toaster" }),
+  });
+  assert.equal(unknown.status, 404);
+  assert.match(((await unknown.json()) as { error: string }).error, /There is no machine called "toaster"\. Machines: Test rig 1 \(rig-01\)\./);
+});
+
+test("work items whose runs ended before their data could be written get it at the next token refresh", async (t) => {
+  const fixture = await setup(t);
+  fixture.legion.store.createRun({
+    id: "old-run",
+    tenantId: TENANT,
+    taskId: "task-old",
+    issueKey: "OLD-1",
+    classKey: "test-rig",
+    unitId: "rig-01",
+    requestedBy: "user-1",
+    viaAgent: null,
+    invocationType: "ISSUE_ASSIGNMENT",
+    startedAt: "2026-12-01T09:00:00.000Z",
+    endedAt: "2026-12-01T09:01:00.000Z",
+    outcome: "completed",
+    summary: "Passed",
+    repairIssueKey: null,
+  });
+  assert.deepEqual(fixture.legion.store.unindexedIssues(TENANT), ["OLD-1"]);
+  await post(fixture, "/forge/refresh", {});
+  await waitFor(() => "OLD-1|legion-run" in fixture.jira.properties);
+  const data = fixture.jira.properties["OLD-1|legion-run"] as Record<string, unknown>;
+  assert.deepEqual([data.machine, data.outcome, data.endedAt, data.runs], ["rig-01", "Done", "2026-12-01T09:01:00.000+0000", 1]);
+  await waitFor(() => fixture.legion.store.unindexedIssues(TENANT).length === 0);
 });
