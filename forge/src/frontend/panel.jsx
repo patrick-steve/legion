@@ -29,7 +29,10 @@ const OUTCOME = {
   canceled: { label: "Canceled", appearance: "default" },
 };
 
-/** The one state word for a run, the same everywhere: Running, Needs help, Out of service… */
+/**
+ * The run's state: Running, Needs help, Done, Failed… Out of service is a
+ * machine's state, not a run's, so it never appears here (see RunCard).
+ */
 function runState(run) {
   if (run.live) {
     if (run.help) return { label: "Needs help", appearance: "moved" };
@@ -37,7 +40,6 @@ function runState(run) {
     if (run.queued) return { label: "Queued", appearance: "default" };
     return { label: "Running", appearance: "inprogress" };
   }
-  if (run.repairIssueKey) return { label: "Out of service", appearance: "removed" };
   return OUTCOME[run.outcome] ?? { label: run.outcome, appearance: "default" };
 }
 
@@ -69,7 +71,8 @@ function limitText(spec) {
 
 function RunCard({ run }) {
   const state = runState(run);
-  const where = run.unit ? `${run.unit.label} (${run.unit.unitId})` : run.className;
+  // The name people use, then the id once (for JQL and logs).
+  const where = run.unit ? `${run.unit.label} · ${run.unit.unitId}` : run.className;
   return (
     <Stack space="space.100">
       <Inline space="space.100" alignBlock="center">
@@ -96,10 +99,13 @@ function RunCard({ run }) {
       )}
       {run.live && !run.help && !run.question && run.lastStep && <Text>{run.lastStep}</Text>}
       {!run.live && run.summary && <Text>{run.summary}</Text>}
-      {run.repairIssueKey && (
-        <Text>
-          Repair ticket: <Link href={`/browse/${run.repairIssueKey}`}>{run.repairIssueKey}</Link>
-        </Text>
+      {run.repairIssueKey && run.unit?.state === "out-of-service" && (
+        <SectionMessage appearance="warning" title={`${run.unit?.label ?? "The machine"} is out of service`}>
+          <Text>
+            It goes back into service after its self-check passes, once{" "}
+            <Link href={`/browse/${run.repairIssueKey}`}>{run.repairIssueKey}</Link> (the repair) is resolved.
+          </Text>
+        </SectionMessage>
       )}
     </Stack>
   );

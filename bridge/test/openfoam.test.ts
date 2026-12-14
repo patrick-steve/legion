@@ -10,8 +10,11 @@ import {
   readRetryAnswer,
   readVectors,
   saferTimeSteps,
+  settingsFromValues,
   velocityPng,
-} from "../machines/openfoam/case.ts";
+} from "../connectors/openfoam/case.mjs";
+import { checkValues, describeJob, refusalText } from "../../protocol/connector.ts";
+import { connectorFor } from "../src/connector.ts";
 
 const settingsOf = (text: string) => {
   const parsed = parseSettings(text);
@@ -122,3 +125,34 @@ test("the velocity field becomes a PNG", () => {
   assert.throws(() => velocityPng(vectors, 3, 3, 1), /expected 9 cells/);
 });
 
+
+// --- the "openfoam" connector: values instead of ticket text ---------------------
+
+test("the job's values set the case: mesh, Reynolds number, time step, end time", () => {
+  const parsed = settingsFromValues({ mesh: 40, reynolds: 1000, deltaT: 0.001, endTime: 1 });
+  assert.ok("settings" in parsed);
+  assert.deepEqual(parsed.settings, { template: "cavity", nx: 40, ny: 40, deltaT: 0.001, endTime: 1, lidSpeed: 1, nu: 0.0001 });
+  assert.equal(courant(parsed.settings), 0.4);
+  const defaults = settingsFromValues({});
+  assert.ok("settings" in defaults);
+  assert.equal(defaults.settings.nx, 20);
+  // The Bridge checks the limits first; the tool still refuses if run by hand with bad values.
+  assert.deepEqual(settingsFromValues({ mesh: 1000 }), { refusal: "Outside what this server is approved to run: mesh 1000 (allowed 5–200)." });
+});
+
+test("the built-in openfoam connector loads, and says in one line what it will run", () => {
+  const connector = connectorFor({ unitId: "cfd-01", classKey: "simulation-server", label: "CFD Server 1", connector: "builtin:openfoam" });
+  assert.equal(connector.machineType, "simulation-server");
+  const job = connector.jobs[0]!;
+  assert.equal(job.id, "cavity");
+  assert.equal(job.values.reynolds?.max, 2000);
+  assert.equal(
+    describeJob(job, checkValues(job, { reynolds: 1000 }).values),
+    "run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s",
+  );
+  // The over-limit line a judge sees (the Bridge's own words).
+  assert.equal(
+    refusalText(checkValues(job, { mesh: 1000 }, "CFD Server 1"), "CFD Server 1"),
+    "Refused: 1,000 cells per side is over CFD Server 1's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.",
+  );
+});

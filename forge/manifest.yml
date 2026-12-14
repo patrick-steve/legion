@@ -121,6 +121,15 @@ modules:
       render: native
       resolver:
         function: admin-resolver-fn
+  # Legion in the work item's right-hand column: shown without a click.
+  jira:issueContext:
+    - key: legion-context
+      title: Legion
+      label: Run on a machine
+      resource: panel
+      render: native
+      resolver:
+        function: panel-resolver-fn
   # Legion's panel on every work item: the job form, then the run card.
   jira:issuePanel:
     - key: legion-panel

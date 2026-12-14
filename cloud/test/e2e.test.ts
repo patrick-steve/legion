@@ -675,11 +675,11 @@ test("the Bridge refuses values beyond the machine's own limits even when Legion
 
   const tooBig = await tamper("tampered-1", "cavity", { mesh: 1000, reynolds: 100 });
   assert.equal(tooBig.kind, "failed");
-  assert.equal(tooBig.kind === "failed" && tooBig.reason, "Refused: 1,000 cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
-  assert.match(tooBig.kind === "failed" ? (tooBig.detail ?? "") : "", /connector "openfoam-cavity" on the computer next to cfd-01.*only narrow them, never raise them/);
+  assert.equal(tooBig.kind === "failed" && tooBig.reason, "Refused: 1,000 cells per side is over CFD server 1's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.match(tooBig.kind === "failed" ? (tooBig.detail ?? "") : "", /connector "openfoam-cavity" on the computer next to CFD server 1.*only narrow them, never raise them/);
 
   const smuggled = await tamper("tampered-2", "cavity", { reynolds: 100, solver: "rm -rf /" });
-  assert.equal(smuggled.kind === "failed" && smuggled.reason, `Refused: cfd-01 doesn't take a "solver" setting. Nothing ran.`);
+  assert.equal(smuggled.kind === "failed" && smuggled.reason, `Refused: CFD server 1 doesn't take a "solver" setting. Nothing ran.`);
 
   const wrongType = await tamper("tampered-3", "cavity", { mesh: "80; reboot", reynolds: 100 });
   assert.equal(wrongType.kind === "failed" && wrongType.reason, "Refused: Mesh must be a whole number. Nothing ran.");
@@ -712,7 +712,7 @@ test("Legion Cloud refuses an over-limit request on the ticket before it is ever
   });
   assert.equal(result.ok, false);
   assert.equal(!result.ok && result.reason, "out-of-scope");
-  assert.equal(!result.ok && result.message, "Refused: 1,000 cells per side is over cfd-01's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.equal(!result.ok && result.message, "Refused: 1,000 cells per side is over CFD server 1's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.");
   assert.equal(fixture.machine.runs.length, 0);
   assert.equal(fixture.legion.store.unit(TENANT, "cfd-01")?.state, "ready");
 });
@@ -725,7 +725,7 @@ test("a missing required value becomes a question in Jira, and the answer is hel
 
   const tooHigh = await send(fixture, { classKey: "simulation-server", text: "5000", taskId: first.taskId, contextId: first.contextId });
   assert.equal(tooHigh.states.at(-1), "INPUT_REQUIRED", tooHigh.texts.join(" | "));
-  assert.ok(tooHigh.texts.some((text) => text.includes("Reynolds number 5,000 is over cfd-01's limit (1–2,000).")), tooHigh.texts.join(" | "));
+  assert.ok(tooHigh.texts.some((text) => text.includes("Reynolds number 5,000 is over CFD server 1's limit (1–2,000).")), tooHigh.texts.join(" | "));
 
   const fine = await send(fixture, { classKey: "simulation-server", text: "Re 400", taskId: first.taskId, contextId: first.contextId });
   assert.equal(fine.states.at(-1), "COMPLETED", fine.texts.join(" | "));
@@ -900,7 +900,7 @@ test("asking a laptop for more than its owner allows is refused before anything 
   const fixture = await laptop(t);
   const { started } = fixture.run("PLAT-41", "benchmark", { seconds: 600, threads: 2 });
   const result = await started;
-  assert.equal(!result.ok && result.message, "Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.equal(!result.ok && result.message, "Refused: Duration 600 s is over PC 1's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.");
 });
 
 test("mains vs battery: the laptop asks a person to unplug it, and doesn't take their word for it", async (t) => {
@@ -944,9 +944,10 @@ test("the job form checks values against the owner's limits and says what the ma
   assert.equal((await check({ seconds: "", threads: "1" })).sentence, "PC 1 will hash data (SHA-256) for 10 s on 1 thread.", "empty takes the default");
   assert.deepEqual(await check({ seconds: "600" }), {
     ok: false,
-    message: "Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
+    message: "Refused: Duration 600 s is over PC 1's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
   });
-  assert.deepEqual(await check({ seconds: "soon" }), { ok: false, message: '"soon" isn\'t a value Duration can take.' });
+  assert.deepEqual(await check({ seconds: "soon" }), { ok: false, message: '"soon" isn\'t a number of seconds. Duration takes 1–60 s.' });
+  assert.deepEqual(await check({ threads: "lots" }), { ok: false, message: '"lots" isn\'t a whole number. Threads takes 1–16.' });
   assert.deepEqual(await check({}, "defrag"), { ok: false, message: 'No Computer offers a job called "defrag".' });
   assert.equal((await post(fixture, "/forge/job-check", { classKey: "computer", job: "benchmark", values: {}, unitId: "pc-09" })).message, 'There is no Computer called "pc-09".');
 });
@@ -970,7 +971,7 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   const after = await post(fixture, "/forge/panel", { issueKey: "PLAT-50" });
   assert.equal(after.run.outcome, "completed");
   assert.equal(after.run.live, false);
-  assert.deepEqual(after.run.unit, { unitId: "pc-01", label: "PC 1" });
+  assert.deepEqual(after.run.unit, { unitId: "pc-01", label: "PC 1", state: "ready" });
   assert.match(after.run.summary, /MB\/s on 1 thread/);
 });
 
@@ -988,6 +989,26 @@ test("a saved job for another machine type, or edited past the limits, is refuse
   fixture.jira.savedJobs["PLAT-52"] = { classKey: "computer", job: "benchmark", values: { seconds: 600 } };
   const tooLong = await send(fixture, { classKey: "computer", issueKey: "PLAT-52" });
   assert.equal(tooLong.states.at(-1), "REJECTED");
-  assert.ok(tooLong.texts.some((text) => text.startsWith("Refused: Duration 600 s is over pc-01's limit (1–60 s)")), tooLong.texts.join(" | "));
+  assert.ok(tooLong.texts.some((text) => text.startsWith("Refused: Duration 600 s is over PC 1's limit (1–60 s)")), tooLong.texts.join(" | "));
   assert.equal(fixture.legion.store.unit(TENANT, "pc-01")?.state, "ready");
+});
+
+test("one name per machine: a refusal names the machine people know, or its type when any free one would do", async (t) => {
+  const fixture = await setup(t, {
+    units: [
+      { unitId: "pc-01", classKey: "computer", label: "PC 1", connector: "builtin:benchmark" },
+      { unitId: "pc-02", classKey: "computer", label: "PC 2", connector: "builtin:benchmark" },
+    ],
+  });
+  const check = (values: Record<string, string>, unitId?: string) =>
+    post(fixture, "/forge/job-check", { classKey: "computer", job: "benchmark", values, ...(unitId ? { unitId } : {}) });
+  assert.equal(
+    (await check({ seconds: "600" })).message,
+    "Refused: Duration 600 s is over the Computer's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
+  );
+  assert.equal(
+    (await check({ seconds: "600" }, "pc-02")).message,
+    "Refused: Duration 600 s is over PC 2's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
+  );
+  assert.equal((await check({ seconds: "30", threads: "2" })).sentence, "A free Computer will hash data (SHA-256) for 30 s on 2 threads.");
 });

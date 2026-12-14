@@ -378,7 +378,14 @@ export function createServer(options: ServerOptions): Express {
         ? {
             className: MACHINE_CLASSES[latest.classKey] ?? latest.classKey,
             classKey: latest.classKey,
-            unit: unit ? { unitId: unit.unitId, label: unit.label } : null,
+            // The machine's own state now (Free / Running / Out of service), kept apart from the run's outcome.
+            unit: unit
+              ? {
+                  unitId: unit.unitId,
+                  label: unit.label,
+                  state: options.isOnline?.(tenantId, unit.unitId) === false ? "offline" : unit.state,
+                }
+              : null,
             outcome: latest.outcome,
             live: Boolean(live),
             queued: live?.queued ?? false,

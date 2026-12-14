@@ -51,7 +51,7 @@ test("saving a job checks it with Legion first, then stores it on the work item 
   assert.equal(put.path, "/rest/api/3/issue/PLAT-7/properties/legion-job");
   assert.deepEqual({ ...put.body, savedAt: "x" }, { classKey: "computer", job: "benchmark", values: { seconds: 30 }, unitId: null, savedBy: "pat", savedAt: "x" });
 
-  const refusal = "Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.";
+  const refusal = "Refused: Duration 600 s is over PC 1's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.";
   const refused = fakes({ check: { ok: false, message: refusal } });
   assert.deepEqual(await saveJob("PLAT-7", { classKey: "computer", job: "benchmark", values: { seconds: "600" } }, refused), { ok: false, message: refusal });
   assert.equal(refused.calls.some((call) => call.method === "PUT"), false, "a refused job is never saved");

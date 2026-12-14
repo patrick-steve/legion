@@ -14,6 +14,7 @@ import {
   questionFor,
   readAnswer,
   refusalText,
+  unreadableText,
 } from "../../protocol/connector.ts";
 import {
   type BridgeMessage,
@@ -218,7 +219,8 @@ export class Bridge {
     }
     if (!spec) return { refused: "No job was chosen.", detail: `${setup.label} offers: ${offered}.` };
 
-    const who = setup.unitId;
+    // People read the machine's name ("PC 1"); the id (pc-01) is for JQL and logs.
+    const who = setup.label;
     const check = checkValues(spec, request.values ?? {}, who);
     if (check.outside.length || check.unknown.length)
       return {
@@ -236,7 +238,7 @@ export class Bridge {
       for (let attempt = 0; attempt < ASK_ATTEMPTS && !(key in values); attempt++) {
         const answer = await ask(`${problem ? `${problem}\n` : ""}${questionFor(key, valueSpec)}`);
         const value = readAnswer(valueSpec, answer);
-        problem = value === undefined ? `I couldn't read "${answer.trim()}".` : (checkValue(key, valueSpec, value, who) ?? "");
+        problem = value === undefined ? unreadableText(key, valueSpec, answer) : (checkValue(key, valueSpec, value, who) ?? "");
         if (value !== undefined && !problem) values[key] = value;
       }
       if (!(key in values)) return { refused: `No usable value for ${valueSpec.label ?? key} was given.`, detail: problem || undefined };

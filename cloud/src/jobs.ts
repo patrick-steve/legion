@@ -8,7 +8,7 @@
 // - back in service only after the unit's self-check passes.
 // It knows nothing about A2A; the executor adapts JobUpdates to A2A events.
 
-import { checkValues, describeJob, type JobSpec, type JobValues, readAnswer, refusalText } from "../../protocol/connector.ts";
+import { checkValues, describeJob, type JobSpec, type JobValues, readAnswer, refusalText, unreadableText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
 import type { JiraClient } from "./jira.ts";
 import { helpDescription, repairDescription, runRecord } from "./record.ts";
@@ -168,7 +168,7 @@ export class JobManager {
       : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
     if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
 
-    const refusal = input.refusal ?? this.checkRequest(input.request, wanted ? [wanted] : units);
+    const refusal = input.refusal ?? this.checkRequest(input.request, wanted ? [wanted] : units, wanted ? undefined : this.className(input.classKey));
     const chosen = this.jobSpec(input.request.job, wanted ? [wanted] : units);
     if (chosen && !refusal) {
       const check = checkValues(chosen, input.request.values ?? {}, wanted?.unitId);
@@ -264,7 +264,7 @@ export class JobManager {
    * checks again before running (it is the real guard); this check means a
    * request beyond the limits is refused on the ticket and never sent.
    */
-  private checkRequest(request: JobRequest, units: StoredUnit[]): string | undefined {
+  private checkRequest(request: JobRequest, units: StoredUnit[], className?: string): string | undefined {
     if (request.job === undefined && request.values === undefined) return undefined;
     const declaring = units.filter((unit) => unit.jobs.length);
     if (!declaring.length) return undefined; // older Bridges declare no jobs: the Bridge decides
@@ -276,9 +276,18 @@ export class JobManager {
         else return undefined; // several jobs and none named: the machine asks which
         continue;
       }
-      const check = checkValues(spec, request.values ?? {}, unit.unitId);
+      const check = checkValues(spec, request.values ?? {}, unit.label);
       if (!check.outside.length && !check.unknown.length) return undefined;
-      reasons.push(refusalText(check, unit.unitId));
+      reasons.push(refusalText(check, unit.label));
+    }
+    // Any free unit would do and every one says no: when they share the same
+    // limits, the limit belongs to the type ("over the Computer's limit").
+    if (declaring.length > 1 && className) {
+      const asType = declaring.map((unit) => {
+        const spec = request.job ? unit.jobs.find((job) => job.id === request.job) : unit.jobs[0];
+        return spec ? refusalText(checkValues(spec, request.values ?? {}, `the ${className}`), `the ${className}`) : undefined;
+      });
+      if (asType[0] && asType.every((text) => text === asType[0])) return asType[0].replace(/^Refused: the /, "Refused: The ");
     }
     return reasons[0]?.startsWith("Refused:") ? reasons[0] : `Refused: ${reasons[0]}. Nothing ran.`;
   }
@@ -316,12 +325,12 @@ export class JobManager {
       const valueSpec = spec.values[key];
       if (!valueSpec || !raw.trim()) continue;
       const value = readAnswer(valueSpec, raw);
-      if (value === undefined) return { ok: false, message: `"${raw.trim()}" isn't a value ${valueSpec.label ?? key} can take.` };
+      if (value === undefined) return { ok: false, message: unreadableText(key, valueSpec, raw) };
       values[key] = value;
     }
-    const refusal = this.checkRequest({ issueKey: "", summary: "", description: "", job: spec.id, values }, units);
+    const refusal = this.checkRequest({ issueKey: "", summary: "", description: "", job: spec.id, values }, units, wanted ? undefined : className);
     if (refusal) return { ok: false, message: refusal };
-    const check = checkValues(spec, values, (wanted ?? units[0])!.unitId);
+    const check = checkValues(spec, values, (wanted ?? units[0])!.label);
     const who = wanted ? wanted.label : units.length === 1 ? units[0]!.label : `A free ${className}`;
     return {
       ok: true,

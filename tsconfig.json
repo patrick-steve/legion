@@ -10,7 +10,8 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
+    "allowJs": true,
     "types": ["node"]
   },
-  "include": ["protocol/**/*.ts", "cloud/src/**/*.ts", "cloud/test/**/*.ts", "bridge/src/**/*.ts", "bridge/machines/**/*.ts", "bridge/test/**/*.ts"]
+  "include": ["protocol/**/*.ts", "cloud/src/**/*.ts", "cloud/test/**/*.ts", "bridge/src/**/*.ts", "bridge/test/**/*.ts"]
 }

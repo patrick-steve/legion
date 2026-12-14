@@ -226,6 +226,26 @@ export function refusalText(check: ValueCheck, who = "this machine"): string {
   return limits.length ? `Refused: ${parts}, set by its owner. Nothing ran. Only the owner can raise it.` : `Refused: ${parts}. Nothing ran.`;
 }
 
+const UNIT_WORDS: Record<string, string> = { s: "seconds", min: "minutes", h: "hours", ms: "milliseconds" };
+
+/**
+ * When an answer can't be read as a value: what's wrong, then what it takes.
+ * '"soon" isn't a number of seconds. Duration takes 1–60 s.'
+ */
+export function unreadableText(key: string, spec: ValueSpec, answer: string): string {
+  const shown = `"${answer.trim().slice(0, 40)}"`;
+  const name = nameOf(key, spec);
+  if (spec.type === "boolean") return `${shown} isn't yes or no.`;
+  if (spec.type === "integer" || spec.type === "number") {
+    const words = spec.unit ? UNIT_WORDS[spec.unit] : undefined;
+    const kind = words ? `a number of ${words}` : spec.type === "integer" ? "a whole number" : "a number";
+    const limit = describeLimit(spec);
+    return `${shown} isn't ${kind}.${limit && limit !== "a whole number" ? ` ${name} takes ${limit}.` : ""}`;
+  }
+  const limit = describeLimit(spec);
+  return `${shown} isn't a value ${name} can take.${limit ? ` It takes ${limit}.` : ""}`;
+}
+
 /** The question asked when a required value is missing. */
 export function questionFor(key: string, spec: ValueSpec): string {
   const limit = describeLimit(spec);
