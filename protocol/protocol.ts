@@ -94,7 +94,8 @@ export type BridgeMessage =
   | BridgeSelfCheckResult;
 
 // Cloud -> Bridge
-export type CloudWelcome = { type: "welcome"; tenantId: string };
+/** `pending`: this Bridge's machines that wait for a Jira admin's approval before they take work. */
+export type CloudWelcome = { type: "welcome"; tenantId: string; pending?: string[] };
 export type CloudReject = { type: "reject"; reason: string };
 export type CloudJobStart = {
   type: "job-start";
@@ -233,7 +234,12 @@ export function parseCloudMessage(raw: string): CloudMessage | undefined {
   if (!isObject(value) || !isString(value.type)) return undefined;
   switch (value.type) {
     case "welcome":
-      return isString(value.tenantId) ? (value as CloudWelcome) : undefined;
+      if (!isString(value.tenantId)) return undefined;
+      return {
+        type: "welcome",
+        tenantId: value.tenantId,
+        ...(Array.isArray(value.pending) && value.pending.every(isString) ? { pending: value.pending as string[] } : {}),
+      };
     case "reject":
       return isString(value.reason) ? (value as CloudReject) : undefined;
     case "job-start": {

@@ -112,6 +112,22 @@ resolver.define("overview", () => cloud("/forge/admin/overview", {}));
 resolver.define("pairingCode", ({ payload }) => cloud("/forge/admin/pairing-code", { label: payload?.label }));
 resolver.define("saveSettings", ({ payload }) => cloud("/forge/admin/settings", payload ?? {}));
 resolver.define("selfCheck", ({ payload }) => cloud("/forge/self-check", { unitId: payload?.unitId }));
+// Approving a new machine (type, name, allowed jobs, narrower limits) or turning it away.
+// Legion Cloud's refusals are plain sentences for the admin, so they come back as { ok: false, message }.
+const adminCall = (path) => async ({ payload }) => {
+  try {
+    return { ok: true, ...(await cloud(path, payload ?? {})) };
+  } catch (error) {
+    if (!error.status || error.status >= 500) throw error;
+    let message = "Legion couldn't do that just now.";
+    try {
+      message = JSON.parse(error.body).error ?? message;
+    } catch {}
+    return { ok: false, message };
+  }
+};
+resolver.define("approveMachine", adminCall("/forge/admin/approve"));
+resolver.define("declineMachine", adminCall("/forge/admin/decline"));
 // "Add a practice machine": Legion hosts a Simulation Server for this site (no hardware, no terminal).
 resolver.define("practice", async ({ payload }) => {
   try {

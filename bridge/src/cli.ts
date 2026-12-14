@@ -141,7 +141,13 @@ async function remove(name: string | undefined) {
 }
 
 /** "Online: press-01, press-02 as Test Rig. Assign Test Rig a work item in Jira." (the assignee's exact name) */
-function onlineLine(units: UnitSetup[]): string {
+function onlineLine(all: UnitSetup[], pending: string[] = []): string {
+  const waiting = all.filter((unit) => pending.includes(unit.unitId));
+  const units = all.filter((unit) => !pending.includes(unit.unitId));
+  const approval = waiting.length
+    ? `${waiting.map((unit) => unit.unitId).join(", ")} ${waiting.length === 1 ? "is" : "are"} connected and waiting for a Jira admin to approve ${waiting.length === 1 ? "it" : "them"} (Jira: ⚙ Settings → Marketplace apps → Legion machines). Until then ${waiting.length === 1 ? "it takes" : "they take"} no work.`
+    : "";
+  if (!units.length) return approval;
   const byType = new Map<string, string[]>();
   for (const unit of units) {
     const type = MACHINE_TYPES[unit.classKey] ?? unit.classKey;
@@ -150,7 +156,7 @@ function onlineLine(units: UnitSetup[]): string {
   const groups = [...byType].map(([type, names]) => `${names.join(", ")} as ${type}`).join("; ");
   const types = [...byType.keys()];
   const whom = types.length === 1 ? types[0] : `${types.slice(0, -1).join(", ")} or ${types.at(-1)}`;
-  return `Online: ${groups}. Assign ${whom} a work item in Jira.`;
+  return `Online: ${groups}. Assign ${whom} a work item in Jira.${approval ? ` ${approval}` : ""}`;
 }
 
 // --- start (pair if needed, then run) --------------------------------------
@@ -188,8 +194,8 @@ async function start(flags: Record<string, string | undefined>) {
       { cloudUrl, token: credential, units },
       {
         log: { info: (message) => console.log(message), warn: (message) => console.warn(message) },
-        onState: (state, detail) => {
-          if (state === "connected") console.log(`${onlineLine(units)} Ctrl+C stops.`);
+        onState: (state, detail, pending = []) => {
+          if (state === "connected") console.log(`${onlineLine(units, pending)} Ctrl+C stops.`);
           if (state === "rejected") {
             console.error(
               detail === "unknown pairing token"

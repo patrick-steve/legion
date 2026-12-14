@@ -5,13 +5,16 @@ import React, { useEffect, useState } from "react";
 import ForgeReconciler, {
   Box,
   Button,
+  Checkbox,
   Code,
   DynamicTable,
   Heading,
+  HelperMessage,
   Inline,
   Label,
   Lozenge,
   SectionMessage,
+  Select,
   Spinner,
   Stack,
   Text,
@@ -27,6 +30,156 @@ const STATE = {
   offline: { label: "Offline", appearance: "default" },
 };
 
+const number = (value) => value.toLocaleString("en-US", { maximumFractionDigits: 20 });
+
+/** The owner's limits for a value, e.g. "5–200 cells per side". */
+function ownerRange(spec) {
+  const unit = spec.unit ? ` ${spec.unit}` : "";
+  if (spec.min !== undefined && spec.max !== undefined) return `${number(spec.min)}–${number(spec.max)}${unit}`;
+  if (spec.min !== undefined) return `at least ${number(spec.min)}${unit}`;
+  if (spec.max !== undefined) return `at most ${number(spec.max)}${unit}`;
+  return "no limit";
+}
+
+const isNumeric = (spec) => spec.type === "number" || spec.type === "integer";
+
+/**
+ * A new machine waiting for approval: an admin chooses its type and name, the
+ * jobs it may run here, and (optionally) narrower limits than its owner's.
+ */
+function PendingMachine({ machine, classes, onDone }) {
+  const [classKey, setClassKey] = useState(machine.classKey ?? classes[0]?.key);
+  const [label, setLabel] = useState(machine.label);
+  const [allowed, setAllowed] = useState(() => Object.fromEntries(machine.jobs.map((job) => [job.id, true])));
+  const [limits, setLimits] = useState({});
+  const [message, setMessage] = useState();
+  const [busy, setBusy] = useState(false);
+  const chosenClass = classes.find((entry) => entry.key === classKey);
+
+  const setLimit = (jobId, key, edge, text) =>
+    setLimits((previous) => ({
+      ...previous,
+      [jobId]: { ...previous[jobId], [key]: { ...previous[jobId]?.[key], [edge]: text } },
+    }));
+
+  const decide = async (approve) => {
+    setBusy(true);
+    setMessage(undefined);
+    try {
+      let result;
+      if (approve) {
+        const jobs = {};
+        for (const job of machine.jobs) {
+          if (!allowed[job.id]) continue;
+          const narrowed = {};
+          for (const [key, edges] of Object.entries(limits[job.id] ?? {})) {
+            const entry = {};
+            for (const edge of ["min", "max"]) {
+              const text = String(edges?.[edge] ?? "").trim().replace(/,/g, "");
+              if (!text) continue;
+              const value = Number(text);
+              entry[edge] = Number.isFinite(value) ? value : text; // Legion Cloud explains a bad number
+            }
+            if (Object.keys(entry).length) narrowed[key] = entry;
+          }
+          jobs[job.id] = narrowed;
+        }
+        result = await invoke("approveMachine", { unitId: machine.unitId, classKey, label, jobs });
+      } else {
+        result = await invoke("declineMachine", { unitId: machine.unitId });
+      }
+      if (!result?.ok) setMessage(result?.message ?? "Legion couldn't do that just now.");
+      else
+        onDone(
+          approve
+            ? `${label} is approved as a ${chosenClass?.name ?? "machine"}. Assign a work item to ${chosenClass?.name ?? "it"} to use it.`
+            : `${machine.label} was turned away. If its computer connects again, it will wait here again.`,
+        );
+    } catch (reason) {
+      setMessage(String(reason?.message ?? reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SectionMessage appearance="discovery" title={`${machine.label} (${machine.unitId}) wants to join`}>
+      <Stack space="space.150">
+        <Text>
+          {`Connected from ${machine.computer ?? "a paired computer"}${machine.connector ? `, with the ${machine.connector} connector` : ""}. ${
+            machine.online ? "Online now." : "Offline right now."
+          } It takes no work until you approve it.`}
+        </Text>
+        <Box>
+          <Label labelFor={`type-${machine.unitId}`}>Machine type</Label>
+          <Select
+            inputId={`type-${machine.unitId}`}
+            options={classes.map((entry) => ({ label: entry.name, value: entry.key }))}
+            value={chosenClass ? { label: chosenClass.name, value: chosenClass.key } : undefined}
+            onChange={(option) => setClassKey(option.value)}
+          />
+          <HelperMessage>Who can run it is set per machine type, further down this page.</HelperMessage>
+        </Box>
+        <Box>
+          <Label labelFor={`name-${machine.unitId}`}>Name people will know it by</Label>
+          <Textfield id={`name-${machine.unitId}`} defaultValue={machine.label} onChange={(event) => setLabel(event.target.value)} />
+        </Box>
+        <Heading as="h5">Jobs it may run here</Heading>
+        {machine.jobs.map((job) => (
+          <Stack space="space.075" key={job.id}>
+            <Checkbox
+              value={job.id}
+              label={job.label}
+              isChecked={allowed[job.id]}
+              onChange={(event) => setAllowed((previous) => ({ ...previous, [job.id]: event.target.checked }))}
+            />
+            {allowed[job.id] &&
+              Object.entries(job.values)
+                .filter(([, spec]) => isNumeric(spec))
+                .map(([key, spec]) => (
+                  <Inline space="space.100" alignBlock="end" key={key}>
+                    <Box>
+                      <Label labelFor={`${machine.unitId}-${job.id}-${key}-min`}>{`${spec.label ?? key}: lowest`}</Label>
+                      <Textfield
+                        id={`${machine.unitId}-${job.id}-${key}-min`}
+                        placeholder={spec.min !== undefined ? number(spec.min) : "no limit"}
+                        onChange={(event) => setLimit(job.id, key, "min", event.target.value)}
+                      />
+                    </Box>
+                    <Box>
+                      <Label labelFor={`${machine.unitId}-${job.id}-${key}-max`}>highest</Label>
+                      <Textfield
+                        id={`${machine.unitId}-${job.id}-${key}-max`}
+                        placeholder={spec.max !== undefined ? number(spec.max) : "no limit"}
+                        onChange={(event) => setLimit(job.id, key, "max", event.target.value)}
+                      />
+                    </Box>
+                    <Text>{`Owner allows ${ownerRange(spec)}`}</Text>
+                  </Inline>
+                ))}
+          </Stack>
+        ))}
+        <HelperMessage>
+          Leave a limit empty to keep the owner's. You can narrow the owner's limits, never widen them.
+        </HelperMessage>
+        {message && (
+          <SectionMessage appearance="warning">
+            <Text>{message}</Text>
+          </SectionMessage>
+        )}
+        <Inline space="space.100">
+          <Button appearance="primary" isDisabled={busy} onClick={() => decide(true)}>
+            Approve
+          </Button>
+          <Button isDisabled={busy} onClick={() => decide(false)}>
+            Turn away
+          </Button>
+        </Inline>
+      </Stack>
+    </SectionMessage>
+  );
+}
+
 function App() {
   const [overview, setOverview] = useState();
   const [error, setError] = useState();
@@ -35,6 +188,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [checkResult, setCheckResult] = useState();
   const [practiceNote, setPracticeNote] = useState();
+  const [decided, setDecided] = useState();
 
   const load = () =>
     invoke("overview")
@@ -103,6 +257,32 @@ function App() {
         Each machine class is a Jira assignee. Assign a work item to it, and Legion picks a free unit, runs the job, asks
         for input when it needs it, and writes a run record on the work item.
       </Text>
+
+      {overview.pending?.length > 0 && (
+        <Stack space="space.150">
+          <Heading as="h3">Waiting for approval</Heading>
+          <Text>
+            These machines connected from a paired computer. Approve each one before anyone can assign it work: choose its
+            type and name, the jobs it may run, and narrower limits if you want them.
+          </Text>
+          {overview.pending.map((machine) => (
+            <PendingMachine
+              key={machine.unitId}
+              machine={machine}
+              classes={overview.classes}
+              onDone={(text) => {
+                setDecided(text);
+                load();
+              }}
+            />
+          ))}
+        </Stack>
+      )}
+      {decided && (
+        <SectionMessage appearance="success">
+          <Text>{decided}</Text>
+        </SectionMessage>
+      )}
 
       {checkResult && !checkResult.pending && (
         <SectionMessage appearance={checkResult.passed ? "success" : "warning"} title={`Self-check ${checkResult.unitId}`}>
@@ -222,7 +402,8 @@ function App() {
             <Text>On the computer next to the machine, run:</Text>
             <Code>{`npx legion-bridge --code ${pairing.code}`}</Code>
             <Text>
-              The code works once and lasts {pairing.minutes} minutes. The machine then appears on this page.
+              The code works once and lasts {pairing.minutes} minutes. The machine then appears on this page, waiting for
+              your approval.
             </Text>
             <Text>Needs Node.js 22 or later on that computer (nodejs.org).</Text>
           </Stack>

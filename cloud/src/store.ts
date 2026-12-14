@@ -5,7 +5,7 @@
 // in-memory in bridges.ts. A unit whose bridge is offline is shown as offline.
 
 import { DatabaseSync } from "node:sqlite";
-import { type JobSpec, parseJobSpec } from "../../protocol/connector.ts";
+import { type ApprovedScope, type JobSpec, narrowJobs, parseJobSpec } from "../../protocol/connector.ts";
 import { hashCredential } from "./pairing.ts";
 import type { UnitInfo, UnitState } from "../../protocol/protocol.ts";
 
@@ -13,7 +13,17 @@ export type StoredUnit = UnitInfo & {
   tenantId: string;
   state: Exclude<UnitState, "offline">;
   reason: string | null;
+  /** A Jira admin approved it for this site (or Legion did, for its own practice machine). */
+  approved: boolean;
+  approvedBy: string | null;
+  /** What the admin allowed; `jobs` is already narrowed to it. */
+  scope: ApprovedScope | null;
+  /** The jobs as the machine's owner announced them (the ceiling), before any narrowing. */
+  announcedJobs: JobSpec[];
 };
+
+/** A paired computer: its site, and whether Legion vouches for its machines (the practice machine). */
+export type BridgeInfo = { tenantId: string; hash: string; label: string; preapproved: boolean };
 
 export type RunOutcome =
   | "running"
@@ -147,6 +157,15 @@ export class Store {
     );
     for (const name of ["connector", "jobs"])
       if (!unitColumns.has(name)) this.db.exec(`ALTER TABLE units ADD COLUMN ${name} TEXT`);
+    // Approval of new machines (15 Dec 2026). Machines connected before it existed stay approved.
+    if (!unitColumns.has("approved_at")) {
+      for (const name of ["approved_at", "approved_by", "scope", "bridge"]) this.db.exec(`ALTER TABLE units ADD COLUMN ${name} TEXT`);
+      this.db.prepare("UPDATE units SET approved_at = ?, approved_by = 'connected before approval existed'").run(new Date().toISOString());
+    }
+    const bridgeColumns = new Set(
+      (this.db.prepare("PRAGMA table_info(bridges)").all() as Row[]).map((row) => String(row.name)),
+    );
+    if (!bridgeColumns.has("preapproved")) this.db.exec("ALTER TABLE bridges ADD COLUMN preapproved INTEGER NOT NULL DEFAULT 0");
     // Bridge credentials stored before 14 Dec 2026 were kept as-is: replace each with its hash.
     const plain = this.db.prepare("SELECT token FROM bridges WHERE token NOT LIKE 'sha256:%'").all() as Row[];
     const rehash = this.db.prepare("UPDATE bridges SET token = ? WHERE token = ?");
@@ -192,13 +211,27 @@ export class Store {
 
   // --- bridges -------------------------------------------------------------
   /** Stores a Bridge credential (only its hash). */
-  addBridge(credential: string, tenantId: string, label: string, now = new Date()): void {
+  addBridge(credential: string, tenantId: string, label: string, options: { preapproved?: boolean; now?: Date } = {}): void {
     this.upsertTenant(tenantId);
     this.db
       .prepare(
-        "INSERT INTO bridges (token, tenant_id, label, created_at) VALUES (?, ?, ?, ?)",
+        "INSERT INTO bridges (token, tenant_id, label, created_at, preapproved) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(hashCredential(credential), tenantId, label, now.toISOString());
+      .run(hashCredential(credential), tenantId, label, (options.now ?? new Date()).toISOString(), options.preapproved ? 1 : 0);
+  }
+
+  bridge(credential: string): BridgeInfo | undefined {
+    const hash = hashCredential(credential);
+    const row = this.db.prepare("SELECT * FROM bridges WHERE token = ?").get(hash) as Row | undefined;
+    return row ? { tenantId: String(row.tenant_id), hash, label: String(row.label), preapproved: Number(row.preapproved) === 1 } : undefined;
+  }
+
+  /** The name of the computer a machine connects through, as it was paired (for the admin page). */
+  unitComputer(tenantId: string, unitId: string): string | null {
+    const row = this.db
+      .prepare("SELECT bridges.label FROM units JOIN bridges ON bridges.token = units.bridge WHERE units.tenant_id = ? AND units.unit_id = ?")
+      .get(tenantId, unitId) as Row | undefined;
+    return row ? String(row.label) : null;
   }
 
   /** Revokes every Bridge credential of a site with this label (e.g. the practice machine's). */
@@ -254,25 +287,61 @@ export class Store {
   }
 
   // --- units ---------------------------------------------------------------
-  /** Registers units a bridge announced. Keeps the stored state of known units. */
-  registerUnits(tenantId: string, units: UnitInfo[]): void {
-    const statement = this.db.prepare(
-      `INSERT INTO units (tenant_id, unit_id, class_key, label, adapter, connector, jobs, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'ready')
-       ON CONFLICT(tenant_id, unit_id) DO UPDATE SET
-         class_key = excluded.class_key, label = excluded.label, adapter = excluded.adapter,
-         connector = excluded.connector, jobs = excluded.jobs`,
-    );
-    for (const unit of units)
-      statement.run(
-        tenantId,
-        unit.unitId,
-        unit.classKey,
-        unit.label,
-        unit.adapter,
-        unit.connector ?? null,
-        JSON.stringify(unit.jobs ?? []),
-      );
+  /**
+   * Registers units a bridge announced. Keeps the stored state of known units.
+   * A new machine waits for a Jira admin's approval, unless Legion vouches for
+   * its computer (the practice machine). Once approved, the admin's type and
+   * name stand; the machine's announced jobs and limits are refreshed. A known
+   * machine announced by a different computer waits for approval again.
+   * Returns the ids still waiting for approval.
+   */
+  registerUnits(tenantId: string, units: UnitInfo[], from?: Pick<BridgeInfo, "hash" | "preapproved" | "label">): string[] {
+    const now = new Date().toISOString();
+    const pending: string[] = [];
+    for (const unit of units) {
+      const row = this.db.prepare("SELECT * FROM units WHERE tenant_id = ? AND unit_id = ?").get(tenantId, unit.unitId) as Row | undefined;
+      const jobs = JSON.stringify(unit.jobs ?? []);
+      const preapproved = from?.preapproved === true;
+      const approvedBy = preapproved ? `Legion (${from!.label})` : null;
+      if (!row) {
+        this.db
+          .prepare(
+            `INSERT INTO units (tenant_id, unit_id, class_key, label, adapter, connector, jobs, state, approved_at, approved_by, bridge)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?, ?, ?)`,
+          )
+          .run(tenantId, unit.unitId, unit.classKey, unit.label, unit.adapter, unit.connector ?? null, jobs, preapproved ? now : null, approvedBy, from?.hash ?? null);
+        if (!preapproved) pending.push(unit.unitId);
+        continue;
+      }
+      const otherComputer = Boolean(from && row.bridge && row.bridge !== from.hash);
+      const approved = Boolean(row.approved_at) && (!otherComputer || preapproved);
+      if (approved && !otherComputer) {
+        this.db
+          .prepare("UPDATE units SET adapter = ?, connector = ?, jobs = ?, bridge = COALESCE(bridge, ?) WHERE tenant_id = ? AND unit_id = ?")
+          .run(unit.adapter, unit.connector ?? null, jobs, from?.hash ?? null, tenantId, unit.unitId);
+        continue;
+      }
+      this.db
+        .prepare(
+          `UPDATE units SET class_key = ?, label = ?, adapter = ?, connector = ?, jobs = ?, bridge = ?,
+             approved_at = ?, approved_by = ?, scope = NULL WHERE tenant_id = ? AND unit_id = ?`,
+        )
+        .run(unit.classKey, unit.label, unit.adapter, unit.connector ?? null, jobs, from?.hash ?? null, preapproved ? now : null, approvedBy, tenantId, unit.unitId);
+      if (!preapproved) pending.push(unit.unitId);
+    }
+    return pending;
+  }
+
+  /** Machines waiting for a Jira admin's approval. */
+  pendingUnits(tenantId: string): StoredUnit[] {
+    return (this.db.prepare("SELECT * FROM units WHERE tenant_id = ? AND approved_at IS NULL ORDER BY unit_id").all(tenantId) as Row[]).map(toUnit);
+  }
+
+  /** A Jira admin approves a machine: its type, its name, and the jobs and limits it may use here. */
+  approveUnit(tenantId: string, unitId: string, approval: { classKey: string; label: string; scope: ApprovedScope; approvedBy: string | null }): void {
+    this.db
+      .prepare("UPDATE units SET class_key = ?, label = ?, scope = ?, approved_at = ?, approved_by = ? WHERE tenant_id = ? AND unit_id = ?")
+      .run(approval.classKey, approval.label, JSON.stringify(approval.scope), new Date().toISOString(), approval.approvedBy, tenantId, unitId);
   }
 
   setUnitState(
@@ -298,13 +367,14 @@ export class Store {
     return row ? toUnit(row) : undefined;
   }
 
+  /** The machines that can take work on this site: approved ones only, held to what was approved. */
   units(tenantId: string, classKey?: string): StoredUnit[] {
     const rows = (
       classKey
         ? this.db
-            .prepare("SELECT * FROM units WHERE tenant_id = ? AND class_key = ? ORDER BY unit_id")
+            .prepare("SELECT * FROM units WHERE tenant_id = ? AND class_key = ? AND approved_at IS NOT NULL ORDER BY unit_id")
             .all(tenantId, classKey)
-        : this.db.prepare("SELECT * FROM units WHERE tenant_id = ? ORDER BY unit_id").all(tenantId)
+        : this.db.prepare("SELECT * FROM units WHERE tenant_id = ? AND approved_at IS NOT NULL ORDER BY unit_id").all(tenantId)
     ) as Row[];
     return rows.map(toUnit);
   }
@@ -455,6 +525,13 @@ function parseJobs(raw: unknown): JobSpec[] {
 }
 
 function toUnit(row: Row): StoredUnit {
+  const announced = parseJobs(row.jobs);
+  let scope: ApprovedScope | null = null;
+  try {
+    scope = row.scope ? (JSON.parse(String(row.scope)) as ApprovedScope) : null;
+  } catch {
+    scope = { jobs: {} }; // unreadable: allow nothing rather than everything
+  }
   return {
     tenantId: String(row.tenant_id),
     unitId: String(row.unit_id),
@@ -462,9 +539,13 @@ function toUnit(row: Row): StoredUnit {
     label: String(row.label),
     adapter: String(row.adapter),
     ...(row.connector ? { connector: String(row.connector) } : {}),
-    jobs: parseJobs(row.jobs),
+    jobs: narrowJobs(announced, scope ?? undefined),
+    announcedJobs: announced,
     state: String(row.state) as StoredUnit["state"],
     reason: str(row.reason),
+    approved: Boolean(row.approved_at),
+    approvedBy: str(row.approved_by),
+    scope,
   };
 }
 

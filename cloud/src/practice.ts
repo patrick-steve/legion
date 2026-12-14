@@ -136,7 +136,8 @@ export class PracticeHost {
     if (!this.cloudUrl || this.bridges.has(tenantId)) return;
     const credential = newBridgeCredential();
     this.store.removeBridges(tenantId, PRACTICE_BRIDGE_LABEL);
-    this.store.addBridge(credential, tenantId, PRACTICE_BRIDGE_LABEL);
+    // Legion vouches for its own machine: the admin who clicked "Add" has approved it.
+    this.store.addBridge(credential, tenantId, PRACTICE_BRIDGE_LABEL, { preapproved: true });
     try {
       const bridge = new Bridge(
         { cloudUrl: this.cloudUrl, token: credential, units: [{ ...PRACTICE_UNIT, connector: practiceConnector() }] },

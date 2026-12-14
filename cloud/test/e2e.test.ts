@@ -119,7 +119,8 @@ async function setup(
   const port = (legion.http.address() as AddressInfo).port;
   const baseUrl = `http://127.0.0.1:${port}`;
   legion.practice.start(baseUrl);
-  legion.store.addBridge("lb_test", TENANT, "Test bridge");
+  // Machines on this test Bridge count as approved; approval itself has its own tests.
+  legion.store.addBridge("lb_test", TENANT, "Test bridge", { preapproved: true });
 
   const units = (options.units ?? [{ unitId: "rig-01", classKey: "test-rig", label: "Test rig 1" }]).map((unit) => ({
     adapter: "sim",
@@ -1268,4 +1269,114 @@ test("practice machines of different sites take turns on Legion's one server, an
   await waitFor(() => ended(first.updates) !== undefined && ended(second.updates) !== undefined);
   assert.equal(ended(second.updates)?.kind, "done");
   assert.equal(machine.overlapped(), false);
+});
+
+// --- Approval of new machines (Phase 0.5) ---------------------------------------
+
+/** Pairs a new computer by code and starts its Bridge with one cavity machine; resolves once connected. */
+async function newComputer(t: TestContext, fixture: Fixture, machine: ReturnType<typeof recordingMachine>, name: string, label = "CFD box") {
+  const { code } = await pairingCode(fixture, name);
+  const paired = await pairWithCode(fixture.baseUrl, code);
+  const bridge = new Bridge(
+    { cloudUrl: fixture.baseUrl, token: paired.credential, units: [{ unitId: "cfd-09", classKey: "simulation-server", label, connector: CAVITY_CONNECTOR }] },
+    { adapters: { recording: machine.factory } },
+  );
+  await new Promise<void>((resolve) => {
+    (bridge as unknown as { onState: (state: string) => void }).onState = (state) => state === "connected" && resolve();
+    bridge.start();
+  });
+  t.after(() => bridge.stop());
+  return bridge;
+}
+
+test("a new machine waits for a Jira admin's approval, then runs only the jobs and limits the admin allowed", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const machine = recordingMachine();
+  const bridge = await newComputer(t, fixture, machine, "Lab PC");
+
+  // Connected, but it takes no work: the Bridge is told, and so is anyone who assigns it.
+  assert.deepEqual(bridge.pending, ["cfd-09"]);
+  assert.equal(fixture.legion.store.units(TENANT, "simulation-server").length, 0);
+  type Pending = { unitId: string; label: string; classKey: string | null; computer: string | null; online: boolean; jobs: { id: string }[] };
+  const overview = (await (await admin(fixture, "overview")).json()) as { pending: Pending[] };
+  assert.deepEqual(
+    overview.pending.map(({ unitId, label, classKey, computer, online }) => ({ unitId, label, classKey, computer, online })),
+    [{ unitId: "cfd-09", label: "CFD box", classKey: "simulation-server", computer: "Lab PC", online: true }],
+  );
+  assert.deepEqual(overview.pending[0]!.jobs.map((job) => job.id), ["cavity"]);
+  const early = runOn(fixture, TENANT, "SIM-40", { reynolds: 100 });
+  const refusedEarly = await early.started;
+  assert.equal(
+    !refusedEarly.ok && refusedEarly.message,
+    "No Simulation Server can take work yet: CFD box (cfd-09) is waiting for a Jira admin to approve it on Legion's admin page. Nothing ran.",
+  );
+  const pinned = await fixture.legion.jobs.start({
+    tenantId: TENANT,
+    taskId: "task-pinned",
+    classKey: "simulation-server",
+    unitId: "cfd-09",
+    request: { issueKey: "SIM-41", summary: "Cavity", description: "", job: "cavity", values: { reynolds: 100 } },
+    requestedBy: "user-1",
+    viaAgent: null,
+    invocationType: null,
+    sink: () => {},
+  });
+  assert.equal(!pinned.ok && pinned.message, "CFD box (cfd-09) is waiting for a Jira admin to approve it on Legion's admin page. Nothing ran.");
+  assert.equal(machine.runs.length, 0);
+
+  // An admin can narrow the owner's limits, never widen them.
+  const approve = (body: Record<string, unknown>) => admin(fixture, "approve", { unitId: "cfd-09", classKey: "simulation-server", label: "CFD Server 9", ...body });
+  const widened = await approve({ jobs: { cavity: { mesh: { max: 500 } } } });
+  assert.equal(widened.status, 400);
+  assert.equal(((await widened.json()) as { error: string }).error, "Mesh can only be narrowed: CFD Server 9's owner allows 5–200 cells per side.");
+  const none = await approve({ jobs: {} });
+  assert.equal(((await none.json()) as { error: string }).error, "Choose at least one job CFD Server 9 may run.");
+  const approved = await approve({ jobs: { cavity: { mesh: { max: 50 } } } });
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.deepEqual(fixture.legion.store.pendingUnits(TENANT), []);
+  const unit = fixture.legion.store.unit(TENANT, "cfd-09")!;
+  assert.equal(unit.label, "CFD Server 9");
+  assert.equal(unit.jobs[0]?.values.mesh?.max, 50);
+  assert.equal(unit.announcedJobs[0]?.values.mesh?.max, 200, "the owner's own limits are kept as the ceiling");
+
+  // Over the admin's limit: refused in the admin's name. Inside it: runs.
+  const over = await runOn(fixture, TENANT, "SIM-42", { reynolds: 100, mesh: 80 }).started;
+  assert.equal(
+    !over.ok && over.message,
+    "Refused: 80 cells per side is over CFD Server 9's limit (5–50), set by your Jira admin. Nothing ran. A Jira admin can change it on Legion's admin page.",
+  );
+  const fine = runOn(fixture, TENANT, "SIM-43", { reynolds: 100, mesh: 40 });
+  assert.equal((await fine.started).ok, true);
+  await waitFor(() => ended(fine.updates) !== undefined);
+  assert.deepEqual(machine.runs.map((run) => run.values.mesh), [40]);
+
+  // The admin's name and type stand when the Bridge reconnects with its own.
+  bridge.stop();
+  await waitFor(() => !fixture.legion.hub.isOnline(TENANT, "cfd-09"));
+  bridge.start();
+  await waitFor(() => fixture.legion.hub.isOnline(TENANT, "cfd-09"));
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-09")?.label, "CFD Server 9");
+  assert.deepEqual(bridge.pending, []);
+});
+
+test("a machine name claimed from another computer waits for approval again, and an admin can turn it away", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const machine = recordingMachine();
+  const first = await newComputer(t, fixture, machine, "Lab PC");
+  const ok = await admin(fixture, "approve", { unitId: "cfd-09", classKey: "simulation-server", label: "CFD Server 9", jobs: { cavity: {} } });
+  assert.equal(ok.status, 200);
+  first.stop();
+  await waitFor(() => !fixture.legion.hub.isOnline(TENANT, "cfd-09"));
+
+  // Another paired computer announces the same machine id: it doesn't inherit the approval.
+  const second = await newComputer(t, fixture, machine, "Someone's laptop", "Totally CFD");
+  assert.deepEqual(second.pending, ["cfd-09"]);
+  assert.equal(fixture.legion.store.units(TENANT).length, 0);
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-09")?.label, "Totally CFD");
+
+  const declined = await admin(fixture, "decline", { unitId: "cfd-09" });
+  assert.deepEqual(await declined.json(), { declined: true, unitId: "cfd-09" });
+  assert.equal(fixture.legion.store.unit(TENANT, "cfd-09"), undefined);
+  const again = await admin(fixture, "decline", { unitId: "cfd-09" });
+  assert.equal(again.status, 404);
 });

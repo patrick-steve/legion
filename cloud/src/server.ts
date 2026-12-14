@@ -12,6 +12,8 @@
 // - POST /forge/refresh         hourly + install/upgrade: brings a fresh app token
 // - POST /forge/admin/pairing-code  "Connect a machine": a 6-character code (Jira admins)
 // - POST /forge/admin/practice      "Add a practice machine": a Simulation Server Legion hosts (Jira admins)
+// - POST /forge/admin/approve       approve a new machine: type, name, allowed jobs, narrower limits (Jira admins)
+// - POST /forge/admin/decline       turn a new machine away (Jira admins)
 // - POST /pair                a Bridge swaps a pairing code for its credential (public, throttled)
 // - GET  /healthz
 // - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
@@ -44,7 +46,7 @@ import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import type { AssignmentWatcher } from "./watcher.ts";
 import { PRACTICE_UNIT, type PracticeHost } from "./practice.ts";
-import type { JobSpec } from "../../protocol/connector.ts";
+import { checkScope, type JobSpec } from "../../protocol/connector.ts";
 
 /** Machine classes = one rovo:agentConnector agent each (manifest names must match). */
 export const MACHINE_CLASSES: Record<string, string> = {
@@ -602,7 +604,65 @@ export function createServer(options: ServerOptions): Express {
       })),
       repairProjectKey: store.tenant(tenantId)?.repairProjectKey ?? null,
       practice: { enabled: options.practice?.isEnabled(tenantId) ?? false, label: PRACTICE_UNIT.label, unitId: PRACTICE_UNIT.unitId },
+      // New machines waiting for approval, with what their owner allows (the ceiling an admin can narrow).
+      pending: store.pendingUnits(tenantId).map((unit) => ({
+        unitId: unit.unitId,
+        label: unit.label,
+        classKey: unit.classKey in MACHINE_CLASSES ? unit.classKey : null,
+        connector: unit.connector ?? null,
+        computer: store.unitComputer(tenantId, unit.unitId),
+        online: options.isOnline?.(tenantId, unit.unitId) ?? false,
+        jobs: unit.announcedJobs,
+      })),
     });
+  });
+
+  // Approving a new machine: until then it is connected but takes no work.
+  app.post("/forge/admin/approve", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    const body = (request.body ?? {}) as { unitId?: unknown; classKey?: unknown; label?: unknown; jobs?: unknown };
+    const unit = typeof body.unitId === "string" ? store.unit(tenantId, body.unitId) : undefined;
+    if (!unit) {
+      response.status(404).json({ error: "That machine isn't connected to this site any more." });
+      return;
+    }
+    if (typeof body.classKey !== "string" || !(body.classKey in MACHINE_CLASSES)) {
+      response.status(400).json({ error: "Choose the machine's type." });
+      return;
+    }
+    const label = typeof body.label === "string" ? body.label.trim().slice(0, 80) : "";
+    if (!label) {
+      response.status(400).json({ error: "Give the machine a name people will know it by." });
+      return;
+    }
+    const clash = store.units(tenantId).find((other) => other.unitId !== unit.unitId && other.label.toLowerCase() === label.toLowerCase());
+    if (clash) {
+      response.status(400).json({ error: `${clash.unitId} is already called "${clash.label}". Choose another name.` });
+      return;
+    }
+    const scope = checkScope(unit.announcedJobs, body.jobs, label);
+    if (!scope.ok) {
+      response.status(400).json({ error: scope.message });
+      return;
+    }
+    store.approveUnit(tenantId, unit.unitId, { classKey: body.classKey, label, scope: scope.scope, approvedBy: forgeCredentials(request).principal ?? null });
+    jobs.pump(tenantId);
+    response.json({ approved: true, unitId: unit.unitId, label, classKey: body.classKey });
+  });
+
+  // Turning a new machine away: it is forgotten; if its computer connects again it waits here again.
+  app.post("/forge/admin/decline", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    const unitId = (request.body ?? {}).unitId;
+    const unit = typeof unitId === "string" ? store.unit(tenantId, unitId) : undefined;
+    if (!unit || unit.approved) {
+      response.status(404).json({ error: "That machine isn't waiting for approval." });
+      return;
+    }
+    store.removeUnit(tenantId, unit.unitId);
+    response.json({ declined: true, unitId: unit.unitId });
   });
 
   // "Add a practice machine": a Simulation Server Legion hosts for this site (see practice.ts).

@@ -84,14 +84,16 @@ export class Bridge {
   private jobs = new Map<string, ActiveJob>();
   private stopped = false;
   private retryMs = 1000;
-  private onState: (state: "connected" | "rejected" | "disconnected", detail?: string) => void;
+  private onState: (state: "connected" | "rejected" | "disconnected", detail?: string, pending?: string[]) => void;
+  /** This Bridge's machines that wait for a Jira admin's approval (from the last welcome). */
+  pending: string[] = [];
 
   constructor(
     config: BridgeConfig,
     options: {
       log?: Logger;
       adapters?: Record<string, AdapterFactory>;
-      onState?: (state: "connected" | "rejected" | "disconnected", detail?: string) => void;
+      onState?: (state: "connected" | "rejected" | "disconnected", detail?: string, pending?: string[]) => void;
     } = {},
   ) {
     this.config = config;
@@ -173,8 +175,9 @@ export class Bridge {
     switch (message.type) {
       case "welcome":
         this.retryMs = 1000;
-        this.log.info(`[bridge] connected (${this.units.size} machine(s))`);
-        this.onState("connected", message.tenantId);
+        this.pending = message.pending ?? [];
+        this.log.info(`[bridge] connected (${this.units.size} machine(s)${this.pending.length ? `, ${this.pending.length} waiting for approval` : ""})`);
+        this.onState("connected", message.tenantId, this.pending);
         return;
       case "reject":
         this.log.warn(`[bridge] rejected by Legion Cloud: ${message.reason}`);

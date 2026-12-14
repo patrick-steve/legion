@@ -84,7 +84,8 @@ export class BridgeHub implements BridgeLink {
           socket.close(4002, "hello first");
           return;
         }
-        const tenantId = this.store.bridgeTenant(message.bridgeToken);
+        const info = this.store.bridge(message.bridgeToken);
+        const tenantId = info?.tenantId;
         if (!tenantId || message.protocol !== PROTOCOL_VERSION) {
           const reason = !tenantId
             ? "unknown pairing token"
@@ -94,14 +95,15 @@ export class BridgeHub implements BridgeLink {
           return;
         }
         clearTimeout(helloTimer);
-        this.store.registerUnits(tenantId, message.units);
+        const pending = this.store.registerUnits(tenantId, message.units, info);
         connection = { socket, tenantId, unitIds: message.units.map((unit) => unit.unitId) };
         for (const unitId of connection.unitIds) {
           // A newer connection for the same unit replaces the old one.
           this.byUnit.set(`${tenantId}|${unitId}`, connection);
         }
-        socket.send(JSON.stringify({ type: "welcome", tenantId } satisfies CloudMessage));
-        this.log.info({ tenantId, units: connection.unitIds }, "[bridge] connected");
+        // Machines waiting for a Jira admin's approval are connected but take no work yet.
+        socket.send(JSON.stringify({ type: "welcome", tenantId, ...(pending.length ? { pending } : {}) } satisfies CloudMessage));
+        this.log.info({ tenantId, units: connection.unitIds, pending }, "[bridge] connected");
         this.jobs?.pump(tenantId);
         return;
       }

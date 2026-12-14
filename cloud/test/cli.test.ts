@@ -24,15 +24,18 @@ function run(args: string[], env: Record<string, string>): Promise<Run> {
   });
 }
 
-/** Starts the Bridge and resolves once it says its machines are online. */
+/** Starts the Bridge and resolves once it says it is connected (its machines online, or waiting for approval). */
 function startUntilOnline(args: string[], env: Record<string, string>): Promise<{ child: ChildProcess; out: () => string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
-    const timer = setTimeout(() => reject(new Error(`not online in time:\n${out}`)), 10_000);
+    const timer = setTimeout(() => {
+      child.kill(); // never leave a Bridge running behind a failed test
+      reject(new Error(`not online in time:\n${out}`));
+    }, 10_000);
     const onData = (chunk: Buffer) => {
       out += chunk;
-      if (out.includes("Online:")) {
+      if (out.includes("Ctrl+C stops.")) {
         clearTimeout(timer);
         resolve({ child, out: () => out });
       }
@@ -92,17 +95,24 @@ test("a fresh computer joins with one command, remembers it, and lists its machi
   const badType = await run(["add", connectorFile, "--type", "toaster"], env);
   assert.match(badType.out, /Machine type must be one of: test-rig, simulation-server/);
 
-  // Pair with the code from Jira; the machine comes online under the right site.
+  // Pair with the code from Jira; the machine connects under the right site and waits for a Jira admin's approval.
   legion.store.addPairingCode({ code: "K7Q4MX", tenantId: TENANT, label: "Lab PC", createdBy: null, expiresAt: new Date(Date.now() + 600_000) });
   const first = await startUntilOnline(["--code", "k7q-4mx"], env);
   assert.match(first.out(), /Paired with Legion as "Lab PC"/);
-  assert.match(first.out(), /Online: press-01 as Test Rig\. Assign Test Rig a work item in Jira\./);
-  assert.deepEqual(legion.store.unit(TENANT, "press-01")?.jobs.map((job) => job.id), ["press"]);
+  assert.match(
+    first.out(),
+    /press-01 is connected and waiting for a Jira admin to approve it \(Jira: ⚙ Settings → Marketplace apps → Legion machines\)\. Until then it takes no work\./,
+  );
+  assert.doesNotMatch(first.out(), /Online:/);
+  assert.deepEqual(legion.store.pendingUnits(TENANT).map((unit) => unit.unitId), ["press-01"]);
   await stopChild(first.child);
 
-  // Later starts need no code.
+  // An admin approves it; later starts need no code, and it is online.
+  legion.store.approveUnit(TENANT, "press-01", { classKey: "test-rig", label: "Press tester 1", scope: { jobs: { press: {} } }, approvedBy: "admin-1" });
   const again = await startUntilOnline([], env);
   assert.doesNotMatch(again.out(), /Paired/);
+  assert.match(again.out(), /Online: press-01 as Test Rig\. Assign Test Rig a work item in Jira\./);
+  assert.deepEqual(legion.store.unit(TENANT, "press-01")?.jobs.map((job) => job.id), ["press"]);
   await stopChild(again.child);
 
   const listed = await run(["list"], env);

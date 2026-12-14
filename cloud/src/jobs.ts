@@ -193,6 +193,18 @@ export class JobManager {
       ? units.find((unit) => unit.unitId === input.unitId)
       : unitNamedIn(units, `${input.request.summary}\n${input.request.description ?? ""}`, this.className(input.classKey));
     if (wanted) this.event(runId, "asked-for", `Asked for ${wanted.label} (${wanted.unitId})`);
+    if (input.unitId && !wanted) {
+      // Asked for one machine that can't take work here: never fall back to another one.
+      const known = this.store.unit(input.tenantId, input.unitId);
+      const message =
+        known && !known.approved
+          ? `${known.label} (${known.unitId}) is waiting for a Jira admin to approve it on Legion's admin page. Nothing ran.`
+          : `There is no ${this.className(input.classKey)} called "${input.unitId}". Nothing ran.`;
+      this.event(runId, "refused", message);
+      this.handBack(runId, input);
+      this.finishRun(runId, "rejected", message, input.jira);
+      return { ok: false, reason: "unavailable", message, runId };
+    }
 
     const refusal = input.refusal ?? this.checkRequest(input.request, wanted ? [wanted] : units, wanted ? undefined : this.className(input.classKey));
     const chosen = this.jobSpec(input.request.job, wanted ? [wanted] : units);
@@ -403,7 +415,7 @@ export class JobManager {
     const wanted = input.unitId ? all.find((unit) => unit.unitId === input.unitId) : undefined;
     if (input.unitId && !wanted) return { ok: false, message: `There is no ${className} called "${input.unitId}".` };
     const units = wanted ? [wanted] : all;
-    if (!units.length) return { ok: false, message: `No ${className} is connected to this site yet.` };
+    if (!units.length) return { ok: false, message: this.nothingConnected(tenantId, classKey) };
     const spec = this.jobSpec(input.job, units);
     if (!spec) return { ok: false, message: `${wanted ? wanted.label : `No ${className}`} offers a job called "${input.job}".` };
     const values: JobValues = {};
@@ -455,13 +467,22 @@ export class JobManager {
     return job.wantUnitId ? units.filter((unit) => unit.unitId === job.wantUnitId) : units;
   }
 
+  /** No approved machine of this type: say so, and name any that wait for an admin's approval. */
+  private nothingConnected(tenantId: string, classKey: string): string {
+    const name = this.className(classKey);
+    const waiting = this.store.pendingUnits(tenantId).filter((unit) => unit.classKey === classKey);
+    if (!waiting.length) return `No ${name} is connected to this site yet.`;
+    const names = waiting.map((unit) => `${unit.label} (${unit.unitId})`).join(", ");
+    return `No ${name} can take work yet: ${names} ${waiting.length === 1 ? "is" : "are"} waiting for a Jira admin to approve ${waiting.length === 1 ? "it" : "them"} on Legion's admin page. Nothing ran.`;
+  }
+
   private unavailableMessage(tenantId: string, classKey: string, units: StoredUnit[], wanted?: StoredUnit): string {
     const name = this.className(classKey);
     if (wanted) {
       const why = wanted.state === "out-of-service" ? `out of service (${wanted.reason ?? "fault"})` : "offline";
       return `${wanted.label} was asked for, but it is ${why}. Remove "${wanted.unitId}" from the work item to use any free ${name}.`;
     }
-    if (!units.length) return `No ${name} is connected to ${"this site"} yet.`;
+    if (!units.length) return this.nothingConnected(tenantId, classKey);
     const parts = units.map((unit) =>
       unit.state === "out-of-service"
         ? `${unit.label}: out of service (${unit.reason ?? "fault"})`

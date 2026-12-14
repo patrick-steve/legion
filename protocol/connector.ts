@@ -28,6 +28,11 @@ export type ValueSpec = {
   /** A value with no default that must be given (or is asked for). */
   required?: boolean;
   help?: string;
+  /**
+   * Set by Legion Cloud (never trusted from a Bridge): which bounds a Jira admin
+   * narrowed when they approved the machine, so a refusal names who set it.
+   */
+  narrowed?: { min?: boolean; max?: boolean };
 };
 
 export type JobSpec = {
@@ -65,7 +70,9 @@ export function parseValueSpec(value: unknown): ValueSpec | undefined {
   const spec = value as ValueSpec;
   if (spec.min !== undefined && spec.max !== undefined && spec.min > spec.max) return undefined;
   if (spec.default !== undefined && problemFor("default", spec, spec.default, "the machine") !== undefined) return undefined;
-  return spec;
+  // Only Legion Cloud marks limits as an admin's; a Bridge can't claim it.
+  const { narrowed: _ignored, ...own } = spec;
+  return own;
 }
 
 /** Validates an untrusted job description (from a connector file or a Bridge's hello). */
@@ -159,7 +166,13 @@ const rangeOf = (spec: ValueSpec) => {
   return spec.min !== undefined ? `at least ${formatNumber(spec.min)}${unit}` : `at most ${formatNumber(spec.max!)}${unit}`;
 };
 
-type Problem = { text: string; /** true when the value breaks a limit the owner set (not just a typo). */ limit: boolean };
+type Problem = {
+  text: string;
+  /** true when the value breaks a limit (not just a typo). */
+  limit: boolean;
+  /** Who set that limit: the machine's owner (its connector) or a Jira admin (when they approved it). */
+  by?: "owner" | "admin";
+};
 
 /**
  * Why one value breaks its spec, in words a judge reads in two seconds, or
@@ -186,7 +199,12 @@ function problemFor(key: string, spec: ValueSpec, value: unknown, who: string): 
     return { text: `${String(value)} isn't an allowed ${name} (${spec.enum.join(", ")})`, limit: true };
   if (typeof value === "number") {
     const side = spec.max !== undefined && value > spec.max ? "over" : spec.min !== undefined && value < spec.min ? "under" : undefined;
-    if (side) return { text: `${valuePhrase(key, spec, value)} is ${side} ${who}'s limit (${rangeOf(spec)})`, limit: true };
+    if (side)
+      return {
+        text: `${valuePhrase(key, spec, value)} is ${side} ${who}'s limit (${rangeOf(spec)})`,
+        limit: true,
+        by: spec.narrowed?.[side === "over" ? "max" : "min"] ? "admin" : "owner",
+      };
   }
   return undefined;
 }
@@ -230,10 +248,102 @@ export function refusalText(check: ValueCheck, who = "this machine"): string {
     ...check.unknown.map((key) => `${who} doesn't take a "${key}" setting`),
     ...check.outside.filter((problem) => !problem.limit).map((problem) => problem.text),
   ];
-  const limits = check.outside.filter((problem) => problem.limit).map((problem) => problem.text);
-  // Limit problems go last, so "set by its owner" attaches to a limit.
-  const parts = [...others, ...limits].join("; ");
-  return limits.length ? `Refused: ${parts}, set by its owner. Nothing ran. Only the owner can raise it.` : `Refused: ${parts}. Nothing ran.`;
+  const limits = check.outside.filter((problem) => problem.limit);
+  const owner = limits.filter((problem) => problem.by !== "admin").map((problem) => problem.text);
+  const admin = limits.filter((problem) => problem.by === "admin").map((problem) => problem.text);
+  // Limit problems go last, so "set by …" attaches to a limit.
+  const clauses = [
+    ...(owner.length ? [`${[...others, ...owner].join("; ")}, set by its owner`] : others.length && admin.length ? [others.join("; ")] : []),
+    ...(admin.length ? [`${admin.join("; ")}, set by your Jira admin`] : []),
+  ];
+  if (!limits.length) return `Refused: ${others.join("; ")}. Nothing ran.`;
+  const tail = [owner.length ? "Only the owner can raise it." : "", admin.length ? "A Jira admin can change it on Legion's admin page." : ""].filter(Boolean).join(" ");
+  return `Refused: ${clauses.join("; ")}. Nothing ran. ${tail}`;
+}
+
+// --- approval: a Jira admin narrows what a new machine may do --------------------
+
+/** What a Jira admin allowed when approving a machine: its jobs, each value's narrower limits. */
+export type ApprovedScope = { jobs: Record<string, Record<string, { min?: number; max?: number }>> };
+
+const isNumeric = (spec: ValueSpec) => spec.type === "number" || spec.type === "integer";
+
+/**
+ * The jobs a machine may run on this site: only the approved ones, each value
+ * held to the narrower of the owner's and the admin's limits. A job the
+ * machine announces later (a connector update) is not allowed until approved.
+ */
+export function narrowJobs(ceiling: JobSpec[], scope: ApprovedScope | undefined): JobSpec[] {
+  if (!scope) return ceiling;
+  return ceiling
+    .filter((job) => job.id in scope.jobs)
+    .map((job) => {
+      const limits = scope.jobs[job.id] ?? {};
+      const values = Object.fromEntries(
+        Object.entries(job.values).map(([key, spec]) => {
+          const limit = limits[key];
+          if (!limit || !isNumeric(spec)) return [key, spec];
+          const min = limit.min !== undefined && (spec.min === undefined || limit.min > spec.min) ? limit.min : undefined;
+          const max = limit.max !== undefined && (spec.max === undefined || limit.max < spec.max) ? limit.max : undefined;
+          if (min === undefined && max === undefined) return [key, spec];
+          const narrowed: ValueSpec = {
+            ...spec,
+            ...(min !== undefined ? { min } : {}),
+            ...(max !== undefined ? { max } : {}),
+            narrowed: { ...(min !== undefined ? { min: true } : {}), ...(max !== undefined ? { max: true } : {}) },
+          };
+          // A default outside the narrower limits moves to the nearest one.
+          if (typeof spec.default === "number") {
+            const low = narrowed.min ?? -Infinity;
+            const high = narrowed.max ?? Infinity;
+            narrowed.default = Math.min(Math.max(spec.default, low), high);
+          }
+          return [key, narrowed];
+        }),
+      );
+      return { ...job, values };
+    });
+}
+
+/**
+ * Checks what an admin wants to allow, against what the machine's owner allows.
+ * Limits can only be narrowed. Returns the scope to store, or what's wrong.
+ */
+export function checkScope(
+  ceiling: JobSpec[],
+  wanted: unknown,
+  who = "this machine",
+): { ok: true; scope: ApprovedScope } | { ok: false; message: string } {
+  if (!isObject(wanted) || !Object.keys(wanted).length) return { ok: false, message: `Choose at least one job ${who} may run.` };
+  const scope: ApprovedScope = { jobs: {} };
+  for (const [jobId, rawLimits] of Object.entries(wanted)) {
+    const job = ceiling.find((item) => item.id === jobId);
+    if (!job) return { ok: false, message: `${who} doesn't offer a job called "${jobId}".` };
+    const limits: ApprovedScope["jobs"][string] = {};
+    for (const [key, raw] of Object.entries(isObject(rawLimits) ? rawLimits : {})) {
+      const spec = job.values[key];
+      if (!spec) return { ok: false, message: `${job.label} has no setting called "${key}".` };
+      if (!isObject(raw)) continue;
+      const name = nameOf(key, spec);
+      const limit: { min?: number; max?: number } = {};
+      for (const edge of ["min", "max"] as const) {
+        const value = raw[edge];
+        if (value === undefined || value === null || value === "") continue;
+        if (!isNumeric(spec)) return { ok: false, message: `${name} has no number limits to narrow.` };
+        if (typeof value !== "number" || !Number.isFinite(value)) return { ok: false, message: `${name}: the ${edge === "min" ? "lowest" : "highest"} value must be a number.` };
+        if (spec.type === "integer" && !Number.isInteger(value)) return { ok: false, message: `${name}: the ${edge === "min" ? "lowest" : "highest"} value must be a whole number.` };
+        const outside = (spec.min !== undefined && value < spec.min) || (spec.max !== undefined && value > spec.max);
+        if (outside)
+          return { ok: false, message: `${name} can only be narrowed: ${who}'s owner allows ${describeLimit(spec)}.` };
+        limit[edge] = value;
+      }
+      if (limit.min !== undefined && limit.max !== undefined && limit.min > limit.max)
+        return { ok: false, message: `${name}: the lowest value is above the highest.` };
+      if (Object.keys(limit).length) limits[key] = limit;
+    }
+    scope.jobs[jobId] = limits;
+  }
+  return { ok: true, scope };
 }
 
 const UNIT_WORDS: Record<string, string> = { s: "seconds", min: "minutes", h: "hours", ms: "milliseconds" };
