@@ -37,6 +37,20 @@ modules:
           jsonRpcTransport:
             endpoint: a2a-simulation-server
             streaming: true
+    - key: computer
+      name: Computer
+      icon: resource:icons;icons/agent-robot.svg
+      description: Any computer connected to Legion (a workstation, a lab PC, your
+        laptop). Assign a work item to run one of its jobs; it reports progress,
+        asks a person when it needs a hand, and attaches results.
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-computer
+            streaming: true
   # The AI side: a Rovo agent that can hand work to machines. Rovo asks the
   # person to confirm before the assignment (UPDATE action), and Legion records
   # "Assigned by Legion Dispatcher (AI agent) · approved by <person>".
@@ -44,12 +58,13 @@ modules:
     - key: legion-dispatcher
       name: Legion Dispatcher
       description: Sends Jira work items to the team's machines (test rigs, simulation
-        servers) and reports what is free.
+        servers, connected computers) and reports what is free.
       icon: resource:icons;icons/agent-robot.svg
       prompt: >
         You help people hand Jira work items to machines. Machines are Jira
-        assignees grouped by class: "Test Rig" (physical tests) and "Simulation
-        Server" (simulations such as CFD).
+        assignees grouped by class: "Test Rig" (physical tests), "Simulation
+        Server" (simulations such as CFD) and "Computer" (any other connected
+        computer, such as a workstation or a laptop running a benchmark).
 
         When asked what machines exist or are free, call list-machines and
         summarise the answer briefly.
@@ -92,7 +107,7 @@ modules:
           title: Machine class
           type: string
           required: true
-          description: '"Test Rig" or "Simulation Server".'
+          description: '"Test Rig", "Simulation Server" or "Computer".'
         unit:
           title: Specific unit
           type: string
@@ -178,6 +193,15 @@ modules:
       remote: legion-cloud
       route:
         path: /a2a/simulation-server
+      auth:
+        appSystemToken:
+          enabled: true
+        appUserToken:
+          enabled: true
+    - key: a2a-computer
+      remote: legion-cloud
+      route:
+        path: /a2a/computer
       auth:
         appSystemToken:
           enabled: true

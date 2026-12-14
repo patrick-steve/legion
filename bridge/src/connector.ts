@@ -34,6 +34,9 @@ export type Connector = {
   selfCheck?: { command?: string[] };
   /** The machine type it suggests in Jira, e.g. "simulation-server" (optional). */
   machineType?: string;
+  /** How to name a new machine: "pc" gives pc-01, and the label "PC" gives "PC 1" (optional). */
+  unitPrefix?: string;
+  unitLabel?: string;
   /** Folder the connector file was loaded from (for ${CONNECTOR_DIR}). */
   dir?: string;
 };
@@ -84,6 +87,8 @@ export function parseConnector(raw: unknown, where = "connector"): Connector {
     jobs,
     ...(selfCheck ? { selfCheck: selfCheck as Connector["selfCheck"] } : {}),
     ...(typeof raw.machineType === "string" ? { machineType: raw.machineType } : {}),
+    ...(typeof raw.unitPrefix === "string" && /^[a-z][a-z0-9]{0,15}$/.test(raw.unitPrefix) ? { unitPrefix: raw.unitPrefix } : {}),
+    ...(typeof raw.unitLabel === "string" && raw.unitLabel.trim() ? { unitLabel: raw.unitLabel.trim().slice(0, 40) } : {}),
   };
 }
 

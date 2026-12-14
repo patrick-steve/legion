@@ -28,6 +28,7 @@ test("machine class names from the model are matched loosely", () => {
   assert.equal(machineClassFrom("the simulation server")?.key, "simulation-server");
   assert.equal(machineClassFrom("sim server")?.key, "simulation-server");
   assert.equal(machineClassFrom("rig")?.key, "test-rig");
+  assert.equal(machineClassFrom("my computer")?.key, "computer");
   assert.equal(machineClassFrom("coffee machine"), undefined);
   assert.equal(machineClassFrom(""), undefined);
 });

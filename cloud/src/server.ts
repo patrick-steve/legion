@@ -45,6 +45,7 @@ import type { AssignmentWatcher } from "./watcher.ts";
 export const MACHINE_CLASSES: Record<string, string> = {
   "test-rig": "Test Rig",
   "simulation-server": "Simulation Server",
+  computer: "Computer",
 };
 
 const agentCard = (name: string): AgentCard =>

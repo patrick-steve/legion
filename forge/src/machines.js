@@ -7,6 +7,7 @@
 export const MACHINE_CLASSES = [
   { key: "test-rig", name: "Test Rig" },
   { key: "simulation-server", name: "Simulation Server" },
+  { key: "computer", name: "Computer" },
 ];
 export const DISPATCHER_NAME = "Legion Dispatcher"; // the Rovo agent
 

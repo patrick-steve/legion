@@ -4,6 +4,7 @@
 // work item and the job's values (already checked against the connector's
 // limits) in the environment:
 //   LEGION_ISSUE_KEY, LEGION_SUMMARY, LEGION_DESCRIPTION, LEGION_WORK_DIR
+//   LEGION_UNIT, LEGION_UNIT_LABEL  this machine's name in Jira, e.g. "pc-01", "PC 1"
 //   LEGION_JOB                      the job id, e.g. "cavity"
 //   LEGION_VALUE_<NAME>             one per value, e.g. LEGION_VALUE_DELTA_T=0.005
 //   LEGION_VALUES_FILE              values.json in the work folder (all values, typed)

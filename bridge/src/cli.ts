@@ -23,6 +23,7 @@ import { builtinConnectors, credentialPath, loadMachines, saveMachines, stateDir
 const MACHINE_TYPES: Record<string, string> = {
   "test-rig": "Test Rig",
   "simulation-server": "Simulation Server",
+  computer: "Computer",
 };
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -89,7 +90,7 @@ async function add(argument: string | undefined, flags: Record<string, string | 
   if (!type || !(type in MACHINE_TYPES))
     return stop(`Machine type must be one of: ${Object.keys(MACHINE_TYPES).join(", ")} (--type).`);
 
-  const prefix = connector.id.split(/[^a-z0-9]/i)[0]!.toLowerCase().slice(0, 24) || "machine";
+  const prefix = connector.unitPrefix ?? (connector.id.split(/[^a-z0-9]/i)[0]!.toLowerCase().slice(0, 24) || "machine");
   let number = 1;
   while (machines.some((machine) => machine.unitId === `${prefix}-${String(number).padStart(2, "0")}`)) number++;
   const suggested = `${prefix}-${String(number).padStart(2, "0")}`;
@@ -97,7 +98,7 @@ async function add(argument: string | undefined, flags: Record<string, string | 
   name = name.toLowerCase();
   if (!NAME.test(name)) return stop(`"${name}" can't be a machine name: use lower-case letters, digits and dashes, like cfd-01.`);
   if (machines.some((machine) => machine.unitId === name)) return stop(`This computer already has a machine called ${name}.`);
-  const label = flags.label ?? `${connector.label} ${number}`;
+  const label = flags.label ?? `${connector.unitLabel ?? connector.label} ${number}`;
 
   machines.push({ unitId: name, classKey: type, label, connector: reference });
   await saveMachines(machines);

@@ -61,9 +61,12 @@ function adapterOptions(setup: UnitConfig, connector: Connector): Record<string,
   const jobs = Object.fromEntries(
     connector.jobs.filter((job) => job.run?.command).map((job) => [job.id, expandCommand(job.run!.command!, connector)]),
   );
+  // The machine's own name, so a tool can say "Unplug pc-01" in a help request.
+  const env = { ...((local.env as Record<string, string> | undefined) ?? {}), LEGION_UNIT: setup.unitId, LEGION_UNIT_LABEL: setup.label };
   return {
     ...local,
     jobs,
+    env,
     ...(connector.selfCheck?.command ? { selfCheck: expandCommand(connector.selfCheck.command, connector) } : {}),
     ...(local.cwd === undefined && connector.dir ? { cwd: connector.dir } : {}),
   };

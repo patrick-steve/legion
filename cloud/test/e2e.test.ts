@@ -9,6 +9,11 @@ import type { JobEvent } from "../../protocol/protocol.ts";
 import type { Adapter, RunRequest } from "../../bridge/src/adapter.ts";
 import { type AdapterFactory, Bridge } from "../../bridge/src/bridge.ts";
 import { pairWithCode } from "../../bridge/src/pair.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { JiraClient } from "../src/jira.ts";
+import type { JobUpdate } from "../src/jobs.ts";
 import { createLegion } from "../src/legion.ts";
 import { Store } from "../src/store.ts";
 
@@ -81,7 +86,7 @@ type TestUnit = {
   label: string;
   adapter?: string;
   options?: Record<string, unknown>;
-  connector?: Record<string, unknown>;
+  connector?: string | Record<string, unknown>;
 };
 
 async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: boolean; adapters?: Record<string, AdapterFactory> } = {}) {
@@ -838,4 +843,83 @@ test("on runs an automation rule started, the help request also shows as a comme
   assert.equal(fixture.jira.calls.some((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-100/assignee"), false);
   assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1" }), { result: "resumed" });
   await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "AUTO-5", "1970")[0]?.outcome === "completed");
+});
+
+// --- The built-in benchmark connector: any laptop becomes a machine -------------
+
+/** A laptop running the built-in benchmark, with its power source read from a file the test controls. */
+async function laptop(t: TestContext) {
+  const powerFile = join(mkdtempSync(join(tmpdir(), "legion-power-")), "power.txt");
+  writeFileSync(powerFile, "mains");
+  const fixture = await setup(t, {
+    units: [{ unitId: "pc-01", classKey: "computer", label: "PC 1", connector: "builtin:benchmark", options: { env: { LEGION_BENCHMARK_POWER_FILE: powerFile } } }],
+  });
+  const run = (issueKey: string, job: string, values: Record<string, number>) => {
+    const updates: JobUpdate[] = [];
+    const started = fixture.legion.jobs.start({
+      tenantId: TENANT,
+      taskId: `task-${issueKey}`,
+      classKey: "computer",
+      request: { issueKey, summary: "Benchmark", description: "", job, values },
+      requestedBy: "user-1",
+      viaAgent: null,
+      invocationType: "ISSUE_ASSIGNMENT",
+      jira: new JiraClient(API, "system-token", fixture.jira.fetchImpl),
+      sink: (update) => updates.push(update),
+    });
+    return { started, updates };
+  };
+  return { ...fixture, powerFile, run };
+}
+
+const ended = (updates: JobUpdate[]) => updates.find((update) => ["done", "failed", "fault", "canceled", "unavailable"].includes(update.kind));
+
+test("the built-in benchmark runs on a laptop and attaches its numbers and a chart", async (t) => {
+  const fixture = await laptop(t);
+  assert.equal(fixture.legion.store.unit(TENANT, "pc-01")?.jobs.map((job) => job.id).join(","), "benchmark,power-compare");
+  const { started, updates } = fixture.run("PLAT-40", "benchmark", { seconds: 1, threads: 2 });
+  assert.equal((await started).ok, true);
+  await waitFor(() => ended(updates) !== undefined, 20_000);
+  const end = ended(updates)!;
+  assert.equal(end.kind, "done", JSON.stringify(updates));
+  assert.match(end.kind === "done" ? end.summary : "", /^[\d,]+ MB\/s on 2 threads over 1 s \(SHA-256, [\d,]+ MB hashed\)/);
+  await fixture.legion.jobs.settled();
+  const attached = updates.filter((update) => update.kind === "artifact").map((update) => update.kind === "artifact" && update.name);
+  assert.deepEqual(attached, ["PLAT-40-results.csv", "PLAT-40-chart.png"]);
+  assert.equal(fixture.jira.calls.filter((call) => call.path === "/rest/api/3/issue/PLAT-40/attachments").length, 2);
+  assert.equal(fixture.legion.store.unit(TENANT, "pc-01")?.state, "ready");
+  const check = await fixture.legion.jobs.requestSelfCheck(TENANT, "pc-01");
+  assert.equal(check.passed, true);
+  assert.match(check.detail, /^SHA-256 answers correctly; [\d,]+ MB\/s on one thread; \d+ cores$/);
+});
+
+test("asking a laptop for more than its owner allows is refused before anything runs", async (t) => {
+  const fixture = await laptop(t);
+  const { started } = fixture.run("PLAT-41", "benchmark", { seconds: 600, threads: 2 });
+  const result = await started;
+  assert.equal(!result.ok && result.message, "Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.");
+});
+
+test("mains vs battery: the laptop asks a person to unplug it, and doesn't take their word for it", async (t) => {
+  const fixture = await laptop(t);
+  const { started, updates } = fixture.run("PLAT-42", "power-compare", { seconds: 1, threads: 1 });
+  assert.equal((await started).ok, true);
+  const helpTasks = () => created(fixture).filter((fields) => fields.labels?.includes("legion-help"));
+  await waitFor(() => helpTasks().length === 1 && fixture.legion.store.runsForIssueSince(TENANT, "PLAT-42", "1970")[0]?.outcome === "needs-help", 20_000);
+  assert.equal(helpTasks()[0].summary, "PC 1 needs help: Unplug its power cable, so the second run is on battery.");
+  await waitFor(() => fixture.jira.calls.filter((call) => call.path === "/rest/api/3/issueLink").length === 1);
+
+  // Marked Done, but still plugged in: the laptop checks, and asks again.
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1" }), { result: "resumed" });
+  await waitFor(() => helpTasks().length === 2, 20_000);
+  assert.equal(helpTasks()[1].summary, "PC 1 needs help: It still reports mains power. Unplug its power cable, so the second run is on battery.");
+  await waitFor(() => fixture.jira.calls.filter((call) => call.path === "/rest/api/3/issueLink").length === 2);
+
+  writeFileSync(fixture.powerFile, "battery");
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-101", actorAccountId: "user-1" }), { result: "resumed" });
+  await waitFor(() => ended(updates) !== undefined, 20_000);
+  const end = ended(updates)!;
+  assert.equal(end.kind, "done", JSON.stringify(updates));
+  assert.match(end.kind === "done" ? end.summary : "", /^On mains: [\d,]+ MB\/s\. On battery: [\d,]+ MB\/s, .+\. Power source checked by the computer before each run\./);
+  assert.ok(updates.some((update) => update.kind === "progress" && update.text === "Checked: PC 1 is on battery now."));
 });
