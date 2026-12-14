@@ -11,6 +11,7 @@
 // - POST /forge/comment           a person commented; may answer a machine's question
 // - POST /forge/refresh         hourly + install/upgrade: brings a fresh app token
 // - POST /forge/admin/pairing-code  "Connect a machine": a 6-character code (Jira admins)
+// - POST /forge/admin/practice      "Add a practice machine": a Simulation Server Legion hosts (Jira admins)
 // - POST /pair                a Bridge swaps a pairing code for its credential (public, throttled)
 // - GET  /healthz
 // - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
@@ -42,6 +43,7 @@ import { PRODUCT_NAME } from "./record.ts";
 import type { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import type { AssignmentWatcher } from "./watcher.ts";
+import { PRACTICE_UNIT, type PracticeHost } from "./practice.ts";
 import type { JobSpec } from "../../protocol/connector.ts";
 
 /** Machine classes = one rovo:agentConnector agent each (manifest names must match). */
@@ -103,6 +105,7 @@ export type ServerOptions = {
   jobs: JobManager;
   assignments?: AgentAssignments;
   watcher?: AssignmentWatcher;
+  practice?: PracticeHost;
   jwksUrl?: string;
   jiraFetch?: typeof fetch;
   /** Tests can replace FIT verification. */
@@ -598,7 +601,29 @@ export function createServer(options: ServerOptions): Express {
         })),
       })),
       repairProjectKey: store.tenant(tenantId)?.repairProjectKey ?? null,
+      practice: { enabled: options.practice?.isEnabled(tenantId) ?? false, label: PRACTICE_UNIT.label, unitId: PRACTICE_UNIT.unitId },
     });
+  });
+
+  // "Add a practice machine": a Simulation Server Legion hosts for this site (see practice.ts).
+  app.post("/forge/admin/practice", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    if (!options.practice) {
+      response.status(503).json({ error: "Practice machines aren't available on this Legion server." });
+      return;
+    }
+    if ((request.body ?? {}).enabled === false) {
+      const result = options.practice.disable(tenantId);
+      if (!result.ok) {
+        response.status(409).json({ error: result.message });
+        return;
+      }
+      response.json({ enabled: false });
+      return;
+    }
+    options.practice.enable(tenantId, forgeCredentials(request).principal ?? null);
+    response.json({ enabled: true, label: PRACTICE_UNIT.label, unitId: PRACTICE_UNIT.unitId });
   });
 
   app.post("/forge/admin/settings", auth, express.json(), async (request, response) => {

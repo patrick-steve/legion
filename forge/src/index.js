@@ -112,6 +112,19 @@ resolver.define("overview", () => cloud("/forge/admin/overview", {}));
 resolver.define("pairingCode", ({ payload }) => cloud("/forge/admin/pairing-code", { label: payload?.label }));
 resolver.define("saveSettings", ({ payload }) => cloud("/forge/admin/settings", payload ?? {}));
 resolver.define("selfCheck", ({ payload }) => cloud("/forge/self-check", { unitId: payload?.unitId }));
+// "Add a practice machine": Legion hosts a Simulation Server for this site (no hardware, no terminal).
+resolver.define("practice", async ({ payload }) => {
+  try {
+    return { ok: true, ...(await cloud("/forge/admin/practice", { enabled: payload?.enabled !== false })) };
+  } catch (error) {
+    if (error.status !== 409 && error.status !== 503) throw error;
+    let message = "Legion couldn't change the practice machine just now.";
+    try {
+      message = JSON.parse(error.body).error ?? message;
+    } catch {}
+    return { ok: false, message };
+  }
+});
 export const adminResolver = resolver.getDefinitions();
 
 // --- Legion's panel on a work item ---------------------------------------------

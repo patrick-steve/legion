@@ -34,6 +34,7 @@ function App() {
   const [pairing, setPairing] = useState();
   const [busy, setBusy] = useState(false);
   const [checkResult, setCheckResult] = useState();
+  const [practiceNote, setPracticeNote] = useState();
 
   const load = () =>
     invoke("overview")
@@ -63,6 +64,21 @@ function App() {
     const operators = (users ?? []).map((user) => user.id);
     await invoke("saveSettings", { classKey, operators });
     load();
+  };
+
+  const setPractice = async (enabled) => {
+    setBusy(true);
+    setPracticeNote(undefined);
+    try {
+      const result = await invoke("practice", { enabled });
+      if (!result?.ok) setPracticeNote(result?.message);
+      // The practice machine connects within a second or two.
+      setTimeout(load, enabled ? 2000 : 0);
+    } catch (reason) {
+      setError(String(reason?.message ?? reason));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const selfCheck = async (unitId) => {
@@ -152,6 +168,39 @@ function App() {
           />
         </Stack>
       ))}
+
+      <Heading as="h2">Practice machine</Heading>
+      {overview.practice?.enabled ? (
+        <Stack space="space.100">
+          <Text>
+            {overview.practice.label} is on this site. It is a Simulation Server that Legion hosts: it runs real OpenFOAM
+            (the lid-driven cavity flow) on Legion's own server. Assign a work item to Simulation Server to try it.
+          </Text>
+          <Inline>
+            <Button isDisabled={busy} onClick={() => setPractice(false)}>
+              Remove the practice machine
+            </Button>
+          </Inline>
+        </Stack>
+      ) : (
+        <Stack space="space.100">
+          <Text>
+            No machine to hand? Legion can host one for this site: a Simulation Server that runs real OpenFOAM (the
+            lid-driven cavity flow) on Legion's own server. Sites share that server, so its runs are kept small: up to 40
+            × 40 cells and 2 s of simulated time. Nothing to install, and you can remove it at any time.
+          </Text>
+          <Inline>
+            <Button appearance="primary" isDisabled={busy} onClick={() => setPractice(true)}>
+              Add a practice machine
+            </Button>
+          </Inline>
+        </Stack>
+      )}
+      {practiceNote && (
+        <SectionMessage appearance="warning">
+          <Text>{practiceNote}</Text>
+        </SectionMessage>
+      )}
 
       <Heading as="h2">Connect a machine</Heading>
       <Text>

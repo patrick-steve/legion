@@ -16,7 +16,7 @@ import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { SolverLog, courant, describe, editCase, parseSettings, readRetryAnswer, readVectors, saferTimeSteps, settingsFromValues, velocityPng, } from "./case.mjs";
+import { SolverLog, courant, describe, editCase, parseSettings, readRetryAnswer, readVectors, saferTimeSteps, settingsFromValues, velocityPng, withinLimit, } from "./case.mjs";
 const BASHRC = process.env.LEGION_FOAM_BASHRC ?? "/usr/share/openfoam/etc/bashrc";
 const TEMPLATE = process.env.LEGION_FOAM_TEMPLATE ?? "/usr/share/doc/openfoam-examples/examples/incompressible/icoFoam/cavity/cavity";
 const MAX_ATTEMPTS = 3;
@@ -113,6 +113,10 @@ async function main() {
     return;
   }
   let settings = parsed.settings;
+  // A retry is still this job: its time step stays inside the owner's limits (from the Bridge).
+  const limits = process.env.LEGION_LIMITS_FILE ? JSON.parse(await readFile(process.env.LEGION_LIMITS_FILE, "utf8")) : {};
+  const stepLimit = limits.deltaT ?? {};
+  const machine = process.env.LEGION_UNIT_LABEL ?? "this machine";
   const caseDir = join(work, "cavity");
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     say("progress", `${attempt === 1 ? "Case" : `Attempt ${attempt}`}: ${describe(settings)}.`);
@@ -149,7 +153,7 @@ async function main() {
       say("failed", `The solver blew up again at t = ${blewUpAt} s (Courant ${peak}) after ${MAX_ATTEMPTS} attempts.`);
       return;
     }
-    const options = saferTimeSteps(settings);
+    const options = saferTimeSteps(settings, stepLimit);
     const answer = await ask(`The solver blew up at t = ${blewUpAt} s: the Courant number reached ${peak} (it must stay below 1). ` +
       `The time step of ${settings.deltaT} s is too large for the ${settings.nx}×${settings.ny} mesh. Retry with a smaller time step?\n` +
       `A: ${options.a} s (Courant ≈ ${round(courant(settings, options.a))}, faster)\n` +
@@ -158,6 +162,10 @@ async function main() {
     const deltaT = readRetryAnswer(answer, options);
     if (deltaT === undefined) {
       say("failed", `The solver blew up at t = ${blewUpAt} s (Courant ${peak}); not retried.`);
+      return;
+    }
+    if (!withinLimit(deltaT, stepLimit)) {
+      say("failed", `Refused: a time step of ${deltaT} s is outside ${machine}'s limits (${stepLimit.min ?? 0}–${stepLimit.max ?? "∞"} s), set by its owner. Not retried.`);
       return;
     }
     say("progress", `Retrying with a time step of ${deltaT} s.`);

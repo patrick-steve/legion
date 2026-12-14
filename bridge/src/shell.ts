@@ -8,6 +8,8 @@
 //   LEGION_JOB                      the job id, e.g. "cavity"
 //   LEGION_VALUE_<NAME>             one per value, e.g. LEGION_VALUE_DELTA_T=0.005
 //   LEGION_VALUES_FILE              values.json in the work folder (all values, typed)
+//   LEGION_LIMITS_FILE              limits.json: each value's limits ({ "deltaT": { "min": …, "max": … } }),
+//                                   so a tool that changes a value mid-run (a retry) stays inside them
 // The ticket text is context only: tools take their settings from the values.
 // The command talks back with lines on stdout that start with "@legion":
 //   @legion progress <text>        shown live in Jira
@@ -83,6 +85,15 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
   const cwd = typeof options.cwd === "string" ? resolve(options.cwd) : process.cwd();
   const workRoot = typeof options.workRoot === "string" ? options.workRoot : tmpdir();
   const extraEnv = (typeof options.env === "object" && options.env ? options.env : {}) as Record<string, string>;
+  const limits = (typeof options.limits === "object" && options.limits ? options.limits : {}) as Record<string, Record<string, unknown>>;
+  /** { value: { min, max } } for a job, from the connector the Bridge checked the values against. */
+  const limitsFor = (job: string) =>
+    Object.fromEntries(
+      Object.entries(limits[job] ?? {}).map(([key, spec]) => [
+        key,
+        Object.fromEntries((["min", "max"] as const).filter((edge) => typeof (spec as Record<string, unknown>)[edge] === "number").map((edge) => [edge, (spec as Record<string, number>)[edge]])),
+      ]),
+    );
 
   function launch(args: string[], env: Record<string, string>) {
     const [file, ...rest] = args as [string, ...string[]];
@@ -102,6 +113,8 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
       const workDir = await mkdtemp(join(workRoot, `legion-${request.issueKey}-`));
       const valuesFile = join(workDir, "values.json");
       await writeFile(valuesFile, JSON.stringify(request.values, null, 2));
+      const limitsFile = join(workDir, "limits.json");
+      await writeFile(limitsFile, JSON.stringify(limitsFor(request.job), null, 2));
       const child = launch(command, {
         LEGION_ISSUE_KEY: request.issueKey,
         LEGION_SUMMARY: request.summary,
@@ -109,6 +122,7 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
         LEGION_WORK_DIR: workDir,
         LEGION_JOB: request.job,
         LEGION_VALUES_FILE: valuesFile,
+        LEGION_LIMITS_FILE: limitsFile,
         ...Object.fromEntries(Object.entries(request.values).map(([key, value]) => [`LEGION_VALUE_${envName(key)}`, String(value)])),
       });
       const exited = new Promise<Exit>((resolveExit, rejectExit) => {

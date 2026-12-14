@@ -153,13 +153,22 @@ export function niceFloor(value) {
   return Number((step * power).toPrecision(1));
 }
 /** Two safer time steps: A keeps Courant near 0.8 (faster), B near 0.4 (safest). */
-export function saferTimeSteps(settings) {
+/**
+ * Two smaller time steps to offer after a blow-up, never below the owner's
+ * lowest allowed time step (limit.min), since a retry is still this job.
+ */
+export function saferTimeSteps(settings, limit = {}) {
   const forCourant = (target) => niceFloor((target * CAVITY_SIZE) / Math.max(settings.nx, settings.ny) / settings.lidSpeed);
   const a = forCourant(0.8);
   let b = forCourant(0.4);
   if (b >= a)
     b = niceFloor(a * 0.6);
-  return { a, b };
+  const floor = typeof limit.min === "number" ? limit.min : 0;
+  return { a: Math.max(a, floor), b: Math.max(b, floor) };
+}
+/** Whether a time step is inside the owner's limits for it. */
+export function withinLimit(value, limit = {}) {
+  return (typeof limit.min !== "number" || value >= limit.min) && (typeof limit.max !== "number" || value <= limit.max);
 }
 /** Reads the reply to the retry question: a new time step, or undefined to stop. */
 export function readRetryAnswer(answer, options) {

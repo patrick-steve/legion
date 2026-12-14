@@ -60,7 +60,9 @@ export declare class SolverLog {
 /** Rounds down to 1, 2 or 5 × 10^k, so suggestions are numbers people type. */
 export declare function niceFloor(value: number): number;
 /** Two safer time steps: A keeps Courant near 0.8 (faster), B near 0.4 (safest). */
-export declare function saferTimeSteps(settings: CaseSettings): {
+export type Limit = { min?: number; max?: number };
+export declare function withinLimit(value: number, limit?: Limit): boolean;
+export declare function saferTimeSteps(settings: CaseSettings, limit?: Limit): {
     a: number;
     b: number;
 };

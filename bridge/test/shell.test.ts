@@ -90,6 +90,19 @@ test("shell adapter: the job and its checked values reach the tool as LEGION_JOB
   assert.deepEqual(outcome, { kind: "done", summary: 'job=run deltaT=0.005 file={"deltaT":0.005,"mesh":80,"fast":true}' });
 });
 
+test("shell adapter: the job's limits reach the tool as LEGION_LIMITS_FILE, so a mid-run change can stay inside them", async () => {
+  const limited = createShellAdapter({
+    jobs: {
+      cavity: [process.execPath, "-e", "const fs=require('node:fs');console.log('@legion done '+fs.readFileSync(process.env.LEGION_LIMITS_FILE,'utf8').replace(/\\s+/g,''))"],
+    },
+    limits: { cavity: { deltaT: { type: "number", label: "Time step", min: 0.0005, max: 0.1 }, fast: { type: "boolean", label: "Fast" } } },
+  });
+  assert.deepEqual(await limited.run({ ...request("x"), job: "cavity" }, context().ctx), {
+    kind: "done",
+    summary: '{"deltaT":{"min":0.0005,"max":0.1},"fast":{}}',
+  });
+});
+
 test("shell adapter: each job runs its own command from the connector", async () => {
   const perJob = createShellAdapter({
     jobs: {

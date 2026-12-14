@@ -12,6 +12,7 @@ import {
   saferTimeSteps,
   settingsFromValues,
   velocityPng,
+  withinLimit,
 } from "../connectors/openfoam/case.mjs";
 import { checkValues, describeJob, refusalText } from "../../protocol/connector.ts";
 import { connectorFor } from "../src/connector.ts";
@@ -99,6 +100,11 @@ test("safer time steps keep Courant below 1, and replies are read", () => {
   const settings = settingsOf("Mesh: 80\nTime step: 0.005\nEnd time: 1");
   assert.equal(courant(settings), 4);
   assert.deepEqual(saferTimeSteps(settings), { a: 0.001, b: 0.0005 });
+  // A retry never offers a time step below the owner's lowest one.
+  assert.deepEqual(saferTimeSteps(settings, { min: 0.0008, max: 0.1 }), { a: 0.001, b: 0.0008 });
+  assert.equal(withinLimit(0.0002, { min: 0.0005, max: 0.1 }), false);
+  assert.equal(withinLimit(0.0005, { min: 0.0005, max: 0.1 }), true);
+  assert.equal(withinLimit(0.0002), true);
   assert.equal(niceFloor(0.00125), 0.001);
   assert.equal(niceFloor(0.0004), 0.0002);
   const options = { a: 0.001, b: 0.0005 };

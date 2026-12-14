@@ -94,9 +94,13 @@ type TestUnit = {
   connector?: string | Record<string, unknown>;
 };
 
-async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: boolean; adapters?: Record<string, AdapterFactory> } = {}) {
+async function setup(
+  t: TestContext,
+  options: { units?: TestUnit[]; connect?: boolean; adapters?: Record<string, AdapterFactory>; practiceAdapters?: Record<string, AdapterFactory> } = {},
+) {
   const jira = fakeJira();
   const legion = createLegion({
+    practiceAdapters: options.practiceAdapters,
     appId: "test-app",
     jiraFetch: jira.fetchImpl,
     selfCheckTimeoutMs: 2000,
@@ -114,6 +118,7 @@ async function setup(t: TestContext, options: { units?: TestUnit[]; connect?: bo
   await new Promise<void>((resolve) => legion.http.listen(0, "127.0.0.1", resolve));
   const port = (legion.http.address() as AddressInfo).port;
   const baseUrl = `http://127.0.0.1:${port}`;
+  legion.practice.start(baseUrl);
   legion.store.addBridge("lb_test", TENANT, "Test bridge");
 
   const units = (options.units ?? [{ unitId: "rig-01", classKey: "test-rig", label: "Test rig 1" }]).map((unit) => ({
@@ -1141,4 +1146,126 @@ test("one name per machine: a refusal names the machine people know, or its type
     "Refused: Duration 600 s is over PC 2's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.",
   );
   assert.equal((await check({ seconds: "30", threads: "2" })).sentence, "A free Computer will hash data (SHA-256) for 30 s on 2 threads.");
+});
+
+// --- The practice machine: a Simulation Server Legion hosts, for sites with no hardware ---
+
+/** An OpenFOAM stand-in for the practice server: records each run, and can be held open. */
+function practiceMachine() {
+  const runs: { tenantId?: string; values: RunRequest["values"] }[] = [];
+  let running = 0;
+  let overlapped = false;
+  let hold: Promise<void> = Promise.resolve();
+  const factory: AdapterFactory = (): Adapter => ({
+    async run(request) {
+      running++;
+      if (running > 1) overlapped = true;
+      runs.push({ values: request.values });
+      await hold;
+      running--;
+      return { kind: "done", summary: `Ran to t = ${request.values.endTime} s` };
+    },
+    async selfCheck() {
+      return { passed: true, detail: "reference case ok" };
+    },
+  });
+  return { runs, factory, overlapped: () => overlapped, holdWith: (promise: Promise<void>) => (hold = promise) };
+}
+
+const admin = (fixture: Fixture, path: string, body: unknown = {}) =>
+  fetch(`${fixture.baseUrl}/forge/admin/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+const runOn = (fixture: Fixture, tenantId: string, issueKey: string, values: Record<string, number>) => {
+  const updates: JobUpdate[] = [];
+  const started = fixture.legion.jobs.start({
+    tenantId,
+    taskId: `task-${tenantId}-${issueKey}`,
+    classKey: "simulation-server",
+    request: { issueKey, summary: "Cavity flow", description: "", job: "cavity", values },
+    requestedBy: "user-1",
+    viaAgent: null,
+    invocationType: "ISSUE_ASSIGNMENT",
+    jira: new JiraClient(API, "system-token", fixture.jira.fetchImpl),
+    sink: (update) => updates.push(update),
+  });
+  return { started, updates };
+};
+
+test("an admin adds a practice machine with one click: a real Simulation Server, held to Legion's limits", async (t) => {
+  const machine = practiceMachine();
+  const fixture = await setup(t, { units: [], connect: false, practiceAdapters: { command: machine.factory } });
+  type Overview = { practice: { enabled: boolean; label: string }; classes: { key: string; units: { unitId: string; state: string }[] }[] };
+  const before = (await (await admin(fixture, "overview")).json()) as Overview;
+  assert.equal(before.practice.enabled, false);
+
+  const added = await admin(fixture, "practice", { enabled: true });
+  assert.equal(added.status, 200);
+  assert.deepEqual(await added.json(), { enabled: true, label: "Practice Server", unitId: "practice-01" });
+  await waitFor(() => fixture.legion.hub.isOnline(TENANT, "practice-01"));
+
+  const after = (await (await admin(fixture, "overview")).json()) as Overview;
+  assert.equal(after.practice.enabled, true);
+  const servers = after.classes.find((entry) => entry.key === "simulation-server");
+  assert.deepEqual(servers?.units.map((unit) => [unit.unitId, unit.state]), [["practice-01", "ready"]]);
+
+  // Legion is this machine's owner, so Legion's limits are the ones the Bridge holds it to.
+  const values = fixture.legion.store.unit(TENANT, "practice-01")?.jobs[0]?.values;
+  assert.equal(values?.mesh?.max, 40);
+  assert.equal(values?.endTime?.max, 2);
+  assert.equal(values?.deltaT?.min, 0.0005);
+  const tooBig = runOn(fixture, TENANT, "SIM-20", { reynolds: 100, mesh: 200 });
+  const refused = await tooBig.started;
+  assert.equal(!refused.ok && refused.message, "Refused: 200 cells per side is over Practice Server's limit (5–40), set by its owner. Nothing ran. Only the owner can raise it.");
+  assert.equal(machine.runs.length, 0);
+
+  // Inside the limits it runs like any machine, and the work item gets its record.
+  const fine = runOn(fixture, TENANT, "SIM-21", { reynolds: 1000, mesh: 20, endTime: 0.5, deltaT: 0.002 });
+  assert.equal((await fine.started).ok, true);
+  await waitFor(() => ended(fine.updates) !== undefined);
+  assert.equal(ended(fine.updates)?.kind, "done");
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "SIM-21")[0] ?? "", /Practice Server \(practice-01\)/);
+
+  // The practice machine's credential is Legion's to issue: only its hash is stored, and it belongs to this site only.
+  const stored = fixture.legion.store as unknown as { db: { prepare(sql: string): { all(...args: unknown[]): { tenant_id: string; token: string }[] } } };
+  const practiceRows = stored.db.prepare("SELECT tenant_id, token FROM bridges WHERE label = ?").all("Legion practice machine");
+  assert.deepEqual(practiceRows.map((row) => row.tenant_id), [TENANT]);
+  assert.match(practiceRows[0]!.token, /^sha256:/);
+  assert.equal(fixture.legion.store.units("tenant-2").length, 0, "another site doesn't get this site's practice machine");
+
+  // Removing it disconnects it and revokes its credential; past runs stay on their work items.
+  const removed = await admin(fixture, "practice", { enabled: false });
+  assert.deepEqual(await removed.json(), { enabled: false });
+  await waitFor(() => !fixture.legion.hub.isOnline(TENANT, "practice-01"));
+  assert.equal(fixture.legion.store.unit(TENANT, "practice-01"), undefined);
+  assert.equal(stored.db.prepare("SELECT tenant_id, token FROM bridges WHERE label = ?").all("Legion practice machine").length, 0);
+  assert.equal(fixture.legion.store.runsForIssueSince(TENANT, "SIM-21", "1970").length, 1);
+});
+
+test("practice machines of different sites take turns on Legion's one server, and say so while waiting", async (t) => {
+  const machine = practiceMachine();
+  const fixture = await setup(t, { units: [], connect: false, practiceAdapters: { command: machine.factory } });
+  fixture.legion.store.upsertTenant("tenant-2", { apiBaseUrl: API });
+  fixture.legion.practice.enable(TENANT, "user-1");
+  fixture.legion.practice.enable("tenant-2", "user-9");
+  await waitFor(() => fixture.legion.hub.isOnline(TENANT, "practice-01") && fixture.legion.hub.isOnline("tenant-2", "practice-01"));
+
+  let release!: () => void;
+  machine.holdWith(new Promise<void>((resolve) => (release = resolve)));
+  const first = runOn(fixture, TENANT, "SIM-30", { reynolds: 100 });
+  assert.equal((await first.started).ok, true);
+  await waitFor(() => machine.runs.length === 1);
+  const second = runOn(fixture, "tenant-2", "SIM-31", { reynolds: 100 });
+  assert.equal((await second.started).ok, true);
+  await waitFor(() => second.updates.some((update) => update.kind === "progress" && /another site's run/.test(update.text)));
+  assert.equal(machine.runs.length, 1, "the second site's run waits for its turn");
+
+  const busy = await admin(fixture, "practice", { enabled: false });
+  assert.equal(busy.status, 409);
+  assert.match(((await busy.json()) as { error: string }).error, /running a job/);
+
+  release();
+  await waitFor(() => ended(first.updates) !== undefined && ended(second.updates) !== undefined);
+  assert.equal(ended(second.updates)?.kind, "done");
+  assert.equal(machine.overlapped(), false);
 });

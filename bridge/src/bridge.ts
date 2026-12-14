@@ -64,9 +64,12 @@ function adapterOptions(setup: UnitConfig, connector: Connector): Record<string,
   );
   // The machine's own name, so a tool can say "Unplug pc-01" in a help request.
   const env = { ...((local.env as Record<string, string> | undefined) ?? {}), LEGION_UNIT: setup.unitId, LEGION_UNIT_LABEL: setup.label };
+  // Each job's limits too, so a tool that changes a value mid-run (a retry) stays inside them.
+  const limits = Object.fromEntries(connector.jobs.map((job) => [job.id, job.values]));
   return {
     ...local,
     jobs,
+    limits,
     env,
     ...(connector.selfCheck?.command ? { selfCheck: expandCommand(connector.selfCheck.command, connector) } : {}),
     ...(local.cwd === undefined && connector.dir ? { cwd: connector.dir } : {}),

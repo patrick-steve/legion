@@ -109,6 +109,11 @@ CREATE TABLE IF NOT EXISTS run_events (
   text TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS run_events_by_run ON run_events (run_id, at);
+CREATE TABLE IF NOT EXISTS practice (
+  tenant_id TEXT PRIMARY KEY,
+  enabled_by TEXT,
+  enabled_at TEXT NOT NULL
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -196,6 +201,31 @@ export class Store {
       .run(hashCredential(credential), tenantId, label, now.toISOString());
   }
 
+  /** Revokes every Bridge credential of a site with this label (e.g. the practice machine's). */
+  removeBridges(tenantId: string, label: string): void {
+    this.db.prepare("DELETE FROM bridges WHERE tenant_id = ? AND label = ?").run(tenantId, label);
+  }
+
+  // --- the practice machine (a Simulation Server Legion hosts for a site) ----
+  practiceTenants(): string[] {
+    return (this.db.prepare("SELECT tenant_id FROM practice ORDER BY enabled_at").all() as Row[]).map((row) => String(row.tenant_id));
+  }
+
+  hasPractice(tenantId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM practice WHERE tenant_id = ?").get(tenantId));
+  }
+
+  enablePractice(tenantId: string, enabledBy: string | null, now = new Date()): void {
+    this.upsertTenant(tenantId);
+    this.db
+      .prepare("INSERT INTO practice (tenant_id, enabled_by, enabled_at) VALUES (?, ?, ?) ON CONFLICT(tenant_id) DO NOTHING")
+      .run(tenantId, enabledBy, now.toISOString());
+  }
+
+  disablePractice(tenantId: string): void {
+    this.db.prepare("DELETE FROM practice WHERE tenant_id = ?").run(tenantId);
+  }
+
   bridgeTenant(credential: string): string | undefined {
     const row = this.db
       .prepare("SELECT tenant_id FROM bridges WHERE token = ?")
@@ -254,6 +284,11 @@ export class Store {
     this.db
       .prepare("UPDATE units SET state = ?, reason = ? WHERE tenant_id = ? AND unit_id = ?")
       .run(state, reason, tenantId, unitId);
+  }
+
+  /** Forgets a machine (its past runs stay on the work items and in the run history). */
+  removeUnit(tenantId: string, unitId: string): void {
+    this.db.prepare("DELETE FROM units WHERE tenant_id = ? AND unit_id = ?").run(tenantId, unitId);
   }
 
   unit(tenantId: string, unitId: string): StoredUnit | undefined {

@@ -16,7 +16,11 @@ const log = {
   warn: (object: unknown, message: string) => console.warn(message, JSON.stringify(object)),
 };
 const legion = createLegion({ appId, dbPath: process.env.DB_PATH ?? "legion.db", log });
-legion.http.listen(port, () => log.info({ port }, "[legion-cloud] listening"));
+legion.http.listen(port, () => {
+  log.info({ port }, "[legion-cloud] listening");
+  // Practice machines connect to this server like any Bridge would.
+  legion.practice.start(`http://127.0.0.1:${port}`);
+});
 
 const stop = () => {
   log.info({}, "[legion-cloud] shutting down");

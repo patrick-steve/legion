@@ -7,6 +7,8 @@ import { AgentAssignments, createServer, MACHINE_CLASSES, type ServerOptions } f
 import { Store } from "./store.ts";
 import { AppTokens } from "./tokens.ts";
 import { AssignmentWatcher } from "./watcher.ts";
+import { PracticeHost } from "./practice.ts";
+import type { AdapterFactory } from "../../bridge/src/bridge.ts";
 
 type Logger = {
   info(object: unknown, message: string): void;
@@ -23,6 +25,8 @@ export type LegionOptions = {
   /** Grace period before Legion starts a run Jira did not start (default 20s). */
   watcherGraceMs?: number;
   pairingLimiter?: ServerOptions["pairingLimiter"];
+  /** Tests replace the practice machine's adapters (the server runs OpenFOAM). */
+  practiceAdapters?: Record<string, AdapterFactory>;
 };
 
 export type Legion = {
@@ -32,6 +36,8 @@ export type Legion = {
   assignments: AgentAssignments;
   watcher: AssignmentWatcher;
   appTokens: AppTokens;
+  /** Practice machines Legion hosts; start() once the HTTP server is listening. */
+  practice: PracticeHost;
   http: Server;
   close(): Promise<void>;
 };
@@ -59,6 +65,7 @@ export function createLegion(options: LegionOptions): Legion {
     appTokens,
     viaAgentFor: (tenantId, issueKey, approver) => assignments.take(tenantId, issueKey, approver),
   });
+  const practice = new PracticeHost({ store, log, adapters: options.practiceAdapters });
   const app = createServer({
     appId: options.appId,
     store,
@@ -66,6 +73,7 @@ export function createLegion(options: LegionOptions): Legion {
     assignments,
     watcher,
     appTokens,
+    practice,
     log,
     jiraFetch: options.jiraFetch,
     authMiddleware: options.authMiddleware,
@@ -81,9 +89,11 @@ export function createLegion(options: LegionOptions): Legion {
     assignments,
     watcher,
     appTokens,
+    practice,
     http,
     async close() {
       watcher.close();
+      practice.close();
       for (const client of wss.clients) client.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve) => http.close(() => resolve()));
