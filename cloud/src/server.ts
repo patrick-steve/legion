@@ -395,6 +395,8 @@ export function createServer(options: ServerOptions): Express {
               : null,
             outcome: latest.outcome,
             live: Boolean(live),
+            // Result files or the run record still on their way to the work item.
+            saving: jobs.isWriting(tenantId, issueKey),
             queued: live?.queued ?? false,
             question: live?.question ?? null,
             help: live?.help ?? null,

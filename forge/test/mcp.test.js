@@ -181,5 +181,10 @@ test("get_run_result returns the outcome, the step log and this run's files, wit
   assert.match(live.howToAnswer, /commenting on the work item/);
   assert.match(live.next, /again/);
 
+  const saving = await getRunResultTool({ issueKey: "PLAT-7" }, fakes({ run: { ...run, outcome: "completed", saving: true } }));
+  assert.equal(saving.finished, false, "not finished while its files are still being attached");
+  assert.equal(saving.status, "Done");
+  assert.match(saving.next, /files are still being attached/);
+
   assert.match((await getRunResultTool({ issueKey: "PLAT-7" }, fakes())).message, /Nothing has run on PLAT-7 yet/);
 });

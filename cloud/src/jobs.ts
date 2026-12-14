@@ -101,6 +101,8 @@ export class JobManager {
   private selfChecks = new Map<string, (result: { passed: boolean; detail: string }) => void>();
   /** Pending Jira writes, so tests (and shutdown) can wait for them. */
   private pending = new Set<Promise<unknown>>();
+  /** Jira writes still in flight per work item ("tenant issueKey"): result files, the run record. */
+  private writing = new Map<string, number>();
 
   constructor(options: JobManagerOptions) {
     this.store = options.store;
@@ -120,10 +122,26 @@ export class JobManager {
     while (this.pending.size) await Promise.allSettled([...this.pending]);
   }
 
-  private background(promise: Promise<unknown>, what: string): void {
+  private background(promise: Promise<unknown>, what: string, workItem?: { tenantId: string; issueKey: string }): void {
+    const key = workItem ? `${workItem.tenantId} ${workItem.issueKey}` : undefined;
+    if (key) this.writing.set(key, (this.writing.get(key) ?? 0) + 1);
     const tracked = promise.catch((error) => this.log.warn({ error: String(error) }, `[jobs] ${what} failed`));
     this.pending.add(tracked);
-    void tracked.finally(() => this.pending.delete(tracked));
+    void tracked.finally(() => {
+      this.pending.delete(tracked);
+      if (!key) return;
+      const left = (this.writing.get(key) ?? 1) - 1;
+      if (left > 0) this.writing.set(key, left);
+      else this.writing.delete(key);
+    });
+  }
+
+  /**
+   * True while a run's result files or record are still being written to the
+   * work item, so "finished" is never reported before they're there.
+   */
+  isWriting(tenantId: string, issueKey: string): boolean {
+    return this.writing.has(`${tenantId} ${issueKey}`);
   }
 
   private event(runId: string, kind: string, text: string): void {
@@ -459,7 +477,10 @@ export class JobManager {
           const data = event.base64
             ? Uint8Array.from(Buffer.from(event.base64, "base64"))
             : new TextEncoder().encode(event.text ?? "");
-          this.background(jira.attach(job.request.issueKey, event.name, event.mediaType, data), "attachment");
+          this.background(jira.attach(job.request.issueKey, event.name, event.mediaType, data), "attachment", {
+            tenantId: job.tenantId,
+            issueKey: job.request.issueKey,
+          });
         }
         job.sink(event);
         return;
@@ -652,7 +673,7 @@ export class JobManager {
       className: this.className(run.classKey),
       events: this.store.runEvents(runId),
     });
-    this.background(jira.addComment(run.issueKey, record), "run record");
+    this.background(jira.addComment(run.issueKey, record), "run record", { tenantId: run.tenantId, issueKey: run.issueKey });
   }
 
   // --- answers, cancel, disconnects -------------------------------------------

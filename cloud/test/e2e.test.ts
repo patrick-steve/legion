@@ -991,6 +991,7 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   assert.deepEqual(after.run.unit, { unitId: "pc-01", label: "PC 1", state: "ready" });
   assert.match(after.run.summary, /MB\/s on 1 thread/);
   assert.equal(after.run.steps, undefined, "the panel polls without the step log");
+  assert.equal(after.run.saving, false, "the record is written, so nothing is still on its way");
 
   // Coding agents (MCP get_run_result) ask for the whole step log to read what happened.
   const detail = await post(fixture, "/forge/panel", { issueKey: "PLAT-50", detail: true });

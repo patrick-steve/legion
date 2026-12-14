@@ -243,7 +243,8 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
   const run = panel?.run;
   if (!run) return { ok: true, issueKey, finished: false, message: `Nothing has run on ${issueKey} yet. Use run_on_machine to start a run.` };
 
-  const finished = !run.live && FINISHED.has(run.outcome);
+  // Not finished until the machine's files and record are on the work item.
+  const finished = !run.live && !run.saving && FINISHED.has(run.outcome);
   const since = Date.parse(run.startedAt) - 5000;
   const files = (Array.isArray(issue.body?.fields?.attachment) ? issue.body.fields.attachment : []).filter(
     (file) => Date.parse(file.created) >= since,
@@ -284,6 +285,10 @@ export async function getRunResultTool(payload, { jira, jiraText, cloud }) {
     ...(run.repairIssueKey ? { repairWorkItem: run.repairIssueKey } : {}),
     steps: (run.steps ?? []).map((step) => `${step.at} ${step.text}`),
     attachments,
-    ...(finished ? {} : { next: "Still going. Call get_run_result again in 15–30 seconds." }),
+    ...(finished
+      ? {}
+      : run.saving && FINISHED.has(run.outcome)
+        ? { next: "The machine has finished; its files are still being attached. Call get_run_result again in a few seconds." }
+        : { next: "Still going. Call get_run_result again in 15–30 seconds." }),
   };
 }
