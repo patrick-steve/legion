@@ -83,7 +83,9 @@ export async function onUpdated(event, { jira, cloud }) {
   const unitLabel = labels.find((label) => typeof label === "string" && label.startsWith("legion-unit-"));
   if (!unitLabel) return { skipped: "no unit label" };
   const unitId = unitLabel.slice("legion-unit-".length);
-  await cloud("/forge/self-check", { unitId, repairIssueKey: issueKey });
+  // Who resolved it: if the self-check passes, the next repair for the same fault goes to them.
+  const actorAccountId = typeof event?.atlassianId === "string" ? event.atlassianId : null;
+  await cloud("/forge/self-check", { unitId, repairIssueKey: issueKey, actorAccountId });
   return { selfCheck: unitId };
 }
 

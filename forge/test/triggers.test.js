@@ -66,10 +66,11 @@ test("resolving a repair ticket runs that machine's self-check", async () => {
   const issue = (category, labels = ["legion-repair", "legion-unit-cfd-01"]) => ({
     "/rest/api/3/issue/PLAT-9?fields=labels,status,resolution": { status: 200, body: { fields: { labels, status: { statusCategory: { key: category } } } } },
   });
-  const event = { issue: { key: "PLAT-9" }, changelog: { items: [{ field: "status" }] } };
+  const event = { issue: { key: "PLAT-9" }, changelog: { items: [{ field: "status" }] }, atlassianId: "user-2" };
   const done = fakes(issue("done"));
   assert.deepEqual(await onUpdated(event, done), { selfCheck: "cfd-01" });
-  assert.deepEqual(done.calls, [{ path: "/forge/self-check", body: { unitId: "cfd-01", repairIssueKey: "PLAT-9" } }]);
+  // Who resolved it goes along: if the self-check passes, the same fault goes to them next time.
+  assert.deepEqual(done.calls, [{ path: "/forge/self-check", body: { unitId: "cfd-01", repairIssueKey: "PLAT-9", actorAccountId: "user-2" } }]);
 
   const open = fakes(issue("indeterminate"));
   assert.deepEqual(await onUpdated(event, open), { skipped: "not resolved" });

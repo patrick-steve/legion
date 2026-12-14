@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkValues, type JobSpec, narrowJobs, parseJobSpec, refusalText } from "../../protocol/connector.ts";
-import { Store } from "../src/store.ts";
+import { problemKey, Store } from "../src/store.ts";
 
 const CAVITY: JobSpec = {
   id: "cavity",
@@ -68,4 +68,10 @@ test("upgrading a database: machines connected before approval existed stay appr
   assert.deepEqual(reopened.units("t1").map((unit) => unit.unitId), ["cfd-01"]);
   assert.deepEqual(reopened.pendingUnits("t1").map((unit) => unit.unitId), ["cfd-03"]);
   reopened.close();
+});
+
+test("the same problem: words matter, case and numbers don't", () => {
+  assert.equal(problemKey("Froze on toggle 12."), problemKey("froze on toggle 7"));
+  assert.equal(problemKey("Courant number 6.87 is too high"), problemKey("Courant number 12,5 is too high"));
+  assert.notEqual(problemKey("Motor stalled"), problemKey("Motor overheated"));
 });

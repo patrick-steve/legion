@@ -996,6 +996,48 @@ test("on runs an automation rule started, the help request also shows as a comme
   await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "AUTO-5", "1970")[0]?.outcome === "completed");
 });
 
+test("the same fault again goes to whoever fixed it last time, once the machine passed its self-check", async (t) => {
+  const fixture = await setup(t);
+  await send(fixture, { issueKey: "PLAT-3" }); // Motor stalled → PLAT-100
+  await fixture.legion.jobs.settled();
+  assert.equal(fixture.jira.calls.some((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-100/assignee"), false, "nobody fixed it before");
+  // Priya resolves PLAT-100; Forge asks for the self-check, which passes.
+  await post(fixture, "/forge/self-check", { unitId: "rig-01", repairIssueKey: "PLAT-100", actorAccountId: "user-2" });
+  assert.equal(fixture.legion.store.unit(TENANT, "rig-01")?.state, "ready");
+
+  await send(fixture, { issueKey: "PLAT-3" }); // the same fault → PLAT-101
+  await fixture.legion.jobs.settled();
+  const assign = fixture.jira.calls.find((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-101/assignee");
+  assert.deepEqual(assign?.body, { accountId: "user-2" });
+  const description = JSON.stringify(created(fixture)[1].description);
+  assert.match(description, /"Fixed before: "\}?.*"mention","attrs":\{"id":"user-2"\}.*fixed the same problem on this machine in PLAT-100 \(\d+ \w{3} \d{4}\), so Legion assigned this to them\./);
+  const record = comments(fixture, "PLAT-3")[1] ?? "";
+  assert.match(record, /"Repair ticket: ".*"PLAT-101 \(machine taken out of service\), assigned to Priya, who fixed the same fault in PLAT-100"/);
+
+  // PLAT-101 is not fixed yet, so PLAT-100 is still the last fix.
+  assert.equal(fixture.legion.store.fixedBefore(TENANT, "rig-01", "test-rig", "repair", "Motor stalled")?.issueKey, "PLAT-100");
+});
+
+test("a help step goes to whoever did it last time on that machine", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const first = send(fixture, { issueKey: "PLAT-30" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-30", "1970")[0]?.outcome === "needs-help");
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-2", resolution: "Done" });
+  await first;
+  await fixture.legion.jobs.settled();
+
+  const second = send(fixture, { issueKey: "PLAT-31" });
+  await waitFor(() => fixture.jira.calls.filter((call) => call.path === "/rest/api/3/issueLink").length === 2);
+  const assign = fixture.jira.calls.find((call) => call.method === "PUT" && call.path === "/rest/api/3/issue/PLAT-101/assignee");
+  assert.deepEqual(assign?.body, { accountId: "user-2" }, "Priya plugged it in last time, though Pat assigned the job");
+  assert.match(JSON.stringify(created(fixture)[1].description), /fixed the same problem on this machine in PLAT-100/);
+  await helpDone(fixture, { issueKey: "PLAT-101", actorAccountId: "user-2" });
+  await second;
+  await fixture.legion.jobs.settled();
+  assert.match(comments(fixture, "PLAT-31")[0] ?? "", /Help request PLAT-101 assigned to Priya \(did it before, in PLAT-100\)/);
+});
+
 // --- The built-in benchmark connector: any laptop becomes a machine -------------
 
 /** A laptop running the built-in benchmark, with its power source read from a file the test controls. */

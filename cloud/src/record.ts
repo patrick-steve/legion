@@ -6,7 +6,7 @@
 // for <person> · approved by <person>". "Agents propose. People approve."
 
 import type { Adf } from "./jira.ts";
-import type { Run, RunEvent, StoredUnit } from "./store.ts";
+import type { FixedBefore, Run, RunEvent, StoredUnit } from "./store.ts";
 
 export const PRODUCT_NAME = "Legion"; // the only place to rename the product
 
@@ -158,8 +158,11 @@ export function runRecord(input: {
       text(`${OUTCOME[run.outcome] ?? run.outcome}${run.summary ? ` — ${run.summary}` : ""}`),
     ],
   ];
-  if (run.repairIssueKey)
-    lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)`)]);
+  if (run.repairIssueKey) {
+    // "Assigned to Priya, who fixed the same fault in PLAT-100", when someone fixed it before.
+    const assigned = events.find((event) => event.kind === "repair")?.text.split(". Assigned to ")[1];
+    lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)${assigned ? `, assigned to ${assigned}` : ""}`)]);
+  }
   const shown = events.filter((event) =>
     ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
   );
@@ -175,6 +178,18 @@ export function runRecord(input: {
   );
 }
 
+/** "Fixed before: @Pat fixed the same problem on this machine in PLAT-12 (3 Dec 2026)." */
+function fixedBeforeLine(before: FixedBefore, labelOf: (unitId: string) => string): unknown {
+  const when = new Date(before.fixedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return paragraph(
+    bold("Fixed before: "),
+    mention(before.fixedBy),
+    text(
+      ` fixed the same problem on ${before.sameMachine ? "this machine" : labelOf(before.unitId)} in ${before.issueKey} (${when}), so ${PRODUCT_NAME} assigned this to them.`,
+    ),
+  );
+}
+
 export function repairDescription(input: {
   unit: StoredUnit;
   className: string;
@@ -182,8 +197,11 @@ export function repairDescription(input: {
   reason: string;
   detail?: string;
   recentRuns: Run[];
+  fixedBefore?: FixedBefore;
+  labelOf?: (unitId: string) => string;
 }): Adf {
   const { unit, className, run, reason, detail, recentRuns } = input;
+  const labelOf = input.labelOf ?? ((unitId: string) => unitId);
   const since = recentRuns.filter((other) => other.id !== run.id && other.outcome === "completed");
   return doc(
     paragraph(
@@ -197,6 +215,7 @@ export function repairDescription(input: {
       [bold("Machine class: "), text(className)],
       [bold("Failed run: "), text(`${run.id} on ${run.issueKey}`)],
     ]),
+    ...(input.fixedBefore ? [fixedBeforeLine(input.fixedBefore, labelOf)] : []),
     paragraph(bold("Recent results from this machine to double-check")),
     since.length
       ? bullets(since.slice(0, 10).map((other) => [text(`${other.issueKey} — ${other.startedAt.slice(0, 16).replace("T", " ")} — ${other.summary ?? ""}`)]))
@@ -209,8 +228,16 @@ export function repairDescription(input: {
 }
 
 /** The body of a help request: the one step, why it blocks, and what happens on Done. */
-export function helpDescription(input: { unit: StoredUnit; className: string; run: Run; step: string }): Adf {
+export function helpDescription(input: {
+  unit: StoredUnit;
+  className: string;
+  run: Run;
+  step: string;
+  fixedBefore?: FixedBefore;
+  labelOf?: (unitId: string) => string;
+}): Adf {
   const { unit, className, run, step } = input;
+  const labelOf = input.labelOf ?? ((unitId: string) => unitId);
   return doc(
     paragraph(bold(`${unit.label} (${unit.unitId})`), text(` needs a person for one step of ${run.issueKey}:`)),
     paragraph(bold(step)),
@@ -220,6 +247,7 @@ export function helpDescription(input: { unit: StoredUnit; className: string; ru
       [bold("Can't do it? "), text(`close it as Won't Do (or similar) and the job stops cleanly. Nothing more runs.`)],
       [bold("Machine type: "), text(className)],
     ]),
+    ...(input.fixedBefore ? [fixedBeforeLine(input.fixedBefore, labelOf)] : []),
     paragraph(text(`Asked by ${PRODUCT_NAME} for run ${run.id}`)),
   );
 }

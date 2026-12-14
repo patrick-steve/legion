@@ -618,15 +618,25 @@ export class JobManager {
       return;
     }
     const jira = job.jira;
-    const helper = this.helperFor(job);
+    // Whoever did this step for this machine (or its type) before gets it first.
+    const before = this.store.fixedBefore(job.tenantId, unit.unitId, unit.classKey, "help", step);
+    const helper = before?.fixedBy ?? this.helperFor(job);
     let key: string;
     try {
       key = await jira.createIssue({
         projectKey: job.request.issueKey.split("-")[0] ?? "",
         summary: `${unit.label} needs help: ${step}`,
-        description: helpDescription({ unit, className: this.className(unit.classKey), run: this.store.run(job.runId) as Run, step }),
+        description: helpDescription({
+          unit,
+          className: this.className(unit.classKey),
+          run: this.store.run(job.runId) as Run,
+          step,
+          fixedBefore: before,
+          labelOf: (unitId) => this.store.unit(job.tenantId, unitId)?.label ?? unitId,
+        }),
         labels: ["legion-help", `legion-unit-${unit.unitId}`],
       });
+      this.store.recordProblem({ tenantId: job.tenantId, issueKey: key, unitId: unit.unitId, classKey: unit.classKey, kind: "help", problem: step });
     } catch (error) {
       // Without a task nobody would know, and the machine would wait for ever: stop cleanly.
       this.log.warn({ error: String(error) }, "[jobs] could not create the help request");
@@ -645,7 +655,11 @@ export class JobManager {
     if (helper)
       await jira.assign(key, helper).catch((error) => this.log.warn({ error: String(error) }, "[jobs] could not assign the help request"));
     await jira.linkBlocks(key, job.request.issueKey).catch((error) => this.log.warn({ error: String(error) }, "[jobs] could not link the help request"));
-    this.event(job.runId, "help", `Help request ${key} ${assigneeName ? `assigned to ${assigneeName}` : "created (nobody to assign it to)"}`);
+    this.event(
+      job.runId,
+      "help",
+      `Help request ${key} ${assigneeName ? `assigned to ${assigneeName}` : "created (nobody to assign it to)"}${before && assigneeName ? ` (did it before, in ${before.issueKey})` : ""}`,
+    );
     job.sink({ kind: "needs_help", step, helpIssueKey: key, assigneeName });
   }
 
@@ -672,6 +686,7 @@ export class JobManager {
       return "stopped";
     }
     this.store.updateRun(job.runId, { outcome: "running" });
+    if (closed.byAccountId) this.store.problemFixed(tenantId, helpIssueKey, closed.byAccountId);
     const text = `${helpIssueKey} is Done${by ? ` (${by})` : ""}. Carrying on.`;
     this.event(job.runId, "helped", text);
     this.link.send(job.tenantId, job.unitId, { type: "job-help-done", jobId: job.runId });
@@ -738,6 +753,8 @@ export class JobManager {
     const run = this.store.run(job.runId) as Run;
     const tenant = this.store.tenant(job.tenantId);
     const projectKey = tenant?.repairProjectKey ?? job.request.issueKey.split("-")[0] ?? "";
+    // Whoever fixed this fault on this machine (or its type) before gets the ticket.
+    const before = this.store.fixedBefore(job.tenantId, unit.unitId, unit.classKey, "repair", reason);
     const key = await jira.createIssue({
       projectKey,
       summary: `Repair: ${unit.label} (${unit.unitId}) — ${reason}`,
@@ -748,10 +765,26 @@ export class JobManager {
         reason,
         detail,
         recentRuns: this.store.runsForUnit(job.tenantId, unit.unitId, 10),
+        fixedBefore: before,
+        labelOf: (unitId) => this.store.unit(job.tenantId, unitId)?.label ?? unitId,
       }),
       labels: ["legion-repair", `legion-unit-${unit.unitId}`],
     });
-    this.event(job.runId, "repair", `Repair ticket ${key} raised; ${unit.label} out of service`);
+    this.store.recordProblem({ tenantId: job.tenantId, issueKey: key, unitId: unit.unitId, classKey: unit.classKey, kind: "repair", problem: reason });
+    let fixer: string | null = null;
+    if (before) {
+      try {
+        await jira.assign(key, before.fixedBy);
+        fixer = (await jira.displayName(before.fixedBy)) ?? "the person who fixed it before";
+      } catch (error) {
+        this.log.warn({ error: String(error) }, "[jobs] could not assign the repair ticket");
+      }
+    }
+    this.event(
+      job.runId,
+      "repair",
+      `Repair ticket ${key} raised; ${unit.label} out of service${fixer && before ? `. Assigned to ${fixer}, who fixed the same fault in ${before.issueKey}` : ""}`,
+    );
     try {
       await jira.linkBlocks(key, job.request.issueKey);
     } catch (error) {
@@ -878,7 +911,7 @@ export class JobManager {
   async requestSelfCheck(
     tenantId: string,
     unitId: string,
-    options: { jira?: JiraClient; repairIssueKey?: string } = {},
+    options: { jira?: JiraClient; repairIssueKey?: string; byAccountId?: string | null } = {},
   ): Promise<{ passed: boolean; detail: string }> {
     const key = `${tenantId}|${unitId}`;
     const result = await new Promise<{ passed: boolean; detail: string }>((resolve) => {
@@ -900,6 +933,8 @@ export class JobManager {
     if (result.passed) {
       this.store.setUnitState(tenantId, unitId, "ready");
       this.pump(tenantId, unit?.classKey);
+      // A repair counts as fixed only once the machine passes its own self-check.
+      if (options.repairIssueKey && options.byAccountId) this.store.problemFixed(tenantId, options.repairIssueKey, options.byAccountId);
     }
     if (options.jira && options.repairIssueKey) {
       const verdict = result.passed

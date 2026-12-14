@@ -303,7 +303,7 @@ export function createServer(options: ServerOptions): Express {
 
   app.post("/forge/self-check", auth, express.json(), async (request, response) => {
     const creds = forgeCredentials(request);
-    const body = (request.body ?? {}) as { unitId?: unknown; repairIssueKey?: unknown };
+    const body = (request.body ?? {}) as { unitId?: unknown; repairIssueKey?: unknown; actorAccountId?: unknown };
     if (!creds.tenantId || typeof body.unitId !== "string") {
       response.status(400).json({ error: "tenant and unitId are required" });
       return;
@@ -313,6 +313,7 @@ export function createServer(options: ServerOptions): Express {
     const result = await jobs.requestSelfCheck(creds.tenantId, body.unitId, {
       jira,
       repairIssueKey: typeof body.repairIssueKey === "string" ? body.repairIssueKey : undefined,
+      byAccountId: typeof body.actorAccountId === "string" && accountIdPattern.test(body.actorAccountId) ? body.actorAccountId : null,
     });
     response.json(result);
   });

@@ -124,7 +124,37 @@ CREATE TABLE IF NOT EXISTS practice (
   enabled_by TEXT,
   enabled_at TEXT NOT NULL
 );
+-- Every help request and repair ticket a machine raised, and who fixed it:
+-- the next time the same problem comes up, it goes to that person first.
+CREATE TABLE IF NOT EXISTS problems (
+  tenant_id TEXT NOT NULL,
+  issue_key TEXT NOT NULL,
+  unit_id TEXT NOT NULL,
+  class_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  problem TEXT NOT NULL,
+  problem_key TEXT NOT NULL,
+  raised_at TEXT NOT NULL,
+  fixed_by TEXT,
+  fixed_at TEXT,
+  PRIMARY KEY (tenant_id, issue_key)
+);
+CREATE INDEX IF NOT EXISTS problems_by_key ON problems (tenant_id, kind, problem_key, fixed_at);
 `;
+
+/**
+ * Two problems are "the same" when their words match, ignoring case and numbers:
+ * "Froze on toggle 12" and "froze on toggle 7" are one problem.
+ */
+export function problemKey(problem: string): string {
+  return problem
+    .toLowerCase()
+    .replace(/\d+(?:[.,]\d+)*/g, "#")
+    .replace(/[^\p{L}\p{N}#]+/gu, " ")
+    .trim();
+}
+
+export type FixedBefore = { issueKey: string; unitId: string; fixedBy: string; fixedAt: string; sameMachine: boolean };
 
 type Row = Record<string, unknown>;
 const str = (value: unknown): string | null =>
@@ -255,6 +285,42 @@ export class Store {
     this.db
       .prepare("INSERT INTO practice (tenant_id, enabled_by, enabled_at) VALUES (?, ?, ?) ON CONFLICT(tenant_id) DO NOTHING")
       .run(tenantId, enabledBy, now.toISOString());
+  }
+
+  recordProblem(input: { tenantId: string; issueKey: string; unitId: string; classKey: string; kind: "help" | "repair"; problem: string; now?: Date }): void {
+    this.db
+      .prepare(
+        `INSERT INTO problems (tenant_id, issue_key, unit_id, class_key, kind, problem, problem_key, raised_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, issue_key) DO NOTHING`,
+      )
+      .run(input.tenantId, input.issueKey, input.unitId, input.classKey, input.kind, input.problem.slice(0, 500), problemKey(input.problem), (input.now ?? new Date()).toISOString());
+  }
+
+  /** A person fixed it (help request Done; repair ticket resolved and the self-check passed). */
+  problemFixed(tenantId: string, issueKey: string, by: string, now = new Date()): boolean {
+    const result = this.db
+      .prepare("UPDATE problems SET fixed_by = ?, fixed_at = ? WHERE tenant_id = ? AND issue_key = ?")
+      .run(by, now.toISOString(), tenantId, issueKey);
+    return Number(result.changes) > 0;
+  }
+
+  /** Who last fixed the same problem: on this machine first, else on another of its type. */
+  fixedBefore(tenantId: string, unitId: string, classKey: string, kind: "help" | "repair", problem: string): FixedBefore | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT issue_key, unit_id, fixed_by, fixed_at FROM problems
+         WHERE tenant_id = ? AND kind = ? AND problem_key = ? AND fixed_by IS NOT NULL AND (unit_id = ? OR class_key = ?)
+         ORDER BY (unit_id = ?) DESC, fixed_at DESC LIMIT 1`,
+      )
+      .get(tenantId, kind, problemKey(problem), unitId, classKey, unitId) as Row | undefined;
+    if (!row) return undefined;
+    return {
+      issueKey: String(row.issue_key),
+      unitId: String(row.unit_id),
+      fixedBy: String(row.fixed_by),
+      fixedAt: String(row.fixed_at),
+      sameMachine: String(row.unit_id) === unitId,
+    };
   }
 
   disablePractice(tenantId: string): void {
