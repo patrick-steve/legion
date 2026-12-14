@@ -192,6 +192,9 @@ function App() {
   const [checkResult, setCheckResult] = useState();
   const [practiceNote, setPracticeNote] = useState();
   const [decided, setDecided] = useState();
+  // Removing a machine takes two clicks: Remove, then "Yes, remove".
+  const [removing, setRemoving] = useState();
+  const [removeNote, setRemoveNote] = useState();
 
   const load = () =>
     invoke("overview")
@@ -231,6 +234,20 @@ function App() {
       if (!result?.ok) setPracticeNote(result?.message);
       // The practice machine connects within a second or two.
       setTimeout(load, enabled ? 2000 : 0);
+    } catch (reason) {
+      setError(String(reason?.message ?? reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeMachine = async (unitId) => {
+    setBusy(true);
+    try {
+      const result = await invoke("removeMachine", { unitId });
+      setRemoveNote({ ok: result?.ok !== false, text: result?.message ?? "" });
+      setRemoving(undefined);
+      load();
     } catch (reason) {
       setError(String(reason?.message ?? reason));
     } finally {
@@ -287,6 +304,12 @@ function App() {
         </SectionMessage>
       )}
 
+      {removeNote && (
+        <SectionMessage appearance={removeNote.ok ? "success" : "warning"}>
+          <Text>{removeNote.text}</Text>
+        </SectionMessage>
+      )}
+
       {checkResult && !checkResult.pending && (
         <SectionMessage appearance={checkResult.passed ? "success" : "warning"} title={`Self-check ${checkResult.unitId}`}>
           <Text>{checkResult.detail}</Text>
@@ -325,15 +348,35 @@ function App() {
                   {
                     key: "action",
                     content:
-                      unit.state === "out-of-service" ? (
-                        <Button
-                          isDisabled={checkResult?.pending}
-                          onClick={() => selfCheck(unit.unitId)}
-                        >
-                          Run self-check
-                        </Button>
+                      removing === unit.unitId ? (
+                        <Inline space="space.050" shouldWrap>
+                          <Text>Remove {unit.label}? Its past runs stay on their work items.</Text>
+                          <Button appearance="danger" isDisabled={busy} onClick={() => removeMachine(unit.unitId)}>
+                            Yes, remove
+                          </Button>
+                          <Button appearance="subtle" onClick={() => setRemoving(undefined)}>
+                            Keep it
+                          </Button>
+                        </Inline>
                       ) : (
-                        ""
+                        <Inline space="space.050" shouldWrap>
+                          {unit.state === "out-of-service" && (
+                            <Button isDisabled={checkResult?.pending} onClick={() => selfCheck(unit.unitId)}>
+                              Run self-check
+                            </Button>
+                          )}
+                          {!(overview.practice?.enabled && unit.unitId === overview.practice.unitId) && (
+                            <Button
+                              appearance="subtle"
+                              onClick={() => {
+                                setRemoveNote(undefined);
+                                setRemoving(unit.unitId);
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          )}
+                        </Inline>
                       ),
                   },
                 ],

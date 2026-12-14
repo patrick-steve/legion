@@ -1505,3 +1505,28 @@ test("work items whose runs ended before their data could be written get it at t
   assert.deepEqual([data.machine, data.outcome, data.endedAt, data.runs], ["rig-01", "Done", "2026-12-01T09:01:00.000+0000", 1]);
   await waitFor(() => fixture.legion.store.unindexedIssues(TENANT).length === 0);
 });
+
+test("a Jira admin removes a machine: not while it has a job; then no more work for it, and its history stays", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  // Not while it has a job: here, one waiting on a person.
+  const running = send(fixture, { issueKey: "PLAT-30" });
+  await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-30", "1970")[0]?.outcome === "needs-help");
+  const refused = await admin(fixture, "remove", { unitId: "rig-01" });
+  assert.equal(refused.status, 409);
+  assert.deepEqual(await refused.json(), { error: "Test rig 1 has a job running or queued for it. Remove it when that finishes." });
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1" });
+  await running;
+  await fixture.legion.jobs.settled();
+
+  const removed = (await (await admin(fixture, "remove", { unitId: "rig-01" })).json()) as { message: string };
+  assert.equal(
+    removed.message,
+    "Test rig 1 (rig-01) is removed. Its past runs stay on their work items. Its computer is still connected: take it out of that computer's Bridge settings too, or it comes back here waiting for approval.",
+  );
+  assert.equal(fixture.legion.store.units(TENANT).length, 0);
+  assert.equal(fixture.legion.store.runsForIssueSince(TENANT, "PLAT-30", "1970").length, 1, "its history stays");
+  const after = await send(fixture, { issueKey: "PLAT-31" });
+  assert.equal(after.states.at(-1), "FAILED");
+  assert.equal((await admin(fixture, "remove", { unitId: "rig-01" })).status, 404);
+});

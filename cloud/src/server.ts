@@ -14,6 +14,7 @@
 // - POST /forge/admin/practice      "Add a practice machine": a Simulation Server Legion hosts (Jira admins)
 // - POST /forge/admin/approve       approve a new machine: type, name, allowed jobs, narrower limits (Jira admins)
 // - POST /forge/admin/decline       turn a new machine away (Jira admins)
+// - POST /forge/admin/remove        remove an approved machine from Legion (Jira admins)
 // - POST /pair                a Bridge swaps a pairing code for its credential (public, throttled)
 // - GET  /healthz
 // - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
@@ -735,6 +736,37 @@ export function createServer(options: ServerOptions): Express {
     }
     store.removeUnit(tenantId, unit.unitId);
     response.json({ declined: true, unitId: unit.unitId });
+  });
+
+  // Removing a machine: it takes no more work and leaves the list. Its past runs stay on
+  // their work items. If its computer announces it again, it waits for approval again.
+  app.post("/forge/admin/remove", auth, express.json(), async (request, response) => {
+    const tenantId = await requireAdmin(request, response);
+    if (!tenantId) return;
+    const unitId = (request.body ?? {}).unitId;
+    const unit = typeof unitId === "string" ? store.unit(tenantId, unitId) : undefined;
+    if (!unit || !unit.approved) {
+      response.status(404).json({ error: "That machine isn't on this site any more." });
+      return;
+    }
+    if (unit.unitId === PRACTICE_UNIT.unitId && options.practice?.isEnabled(tenantId)) {
+      response.status(400).json({ error: `Remove the ${PRACTICE_UNIT.label} with "Remove the practice machine" below.` });
+      return;
+    }
+    if (jobs.hasWorkFor(tenantId, unit.unitId)) {
+      response.status(409).json({ error: `${unit.label} has a job running or queued for it. Remove it when that finishes.` });
+      return;
+    }
+    store.removeUnit(tenantId, unit.unitId);
+    const online = options.isOnline?.(tenantId, unit.unitId) === true;
+    response.json({
+      removed: true,
+      unitId: unit.unitId,
+      label: unit.label,
+      message: `${unit.label} (${unit.unitId}) is removed. Its past runs stay on their work items.${
+        online ? " Its computer is still connected: take it out of that computer's Bridge settings too, or it comes back here waiting for approval." : ""
+      }`,
+    });
   });
 
   // "Add a practice machine": a Simulation Server Legion hosts for this site (see practice.ts).

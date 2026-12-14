@@ -129,6 +129,7 @@ const adminCall = (path) => async ({ payload }) => {
 };
 resolver.define("approveMachine", adminCall("/forge/admin/approve"));
 resolver.define("declineMachine", adminCall("/forge/admin/decline"));
+resolver.define("removeMachine", adminCall("/forge/admin/remove"));
 // "Add a practice machine": Legion hosts a Simulation Server for this site (no hardware, no terminal).
 resolver.define("practice", async ({ payload }) => {
   try {

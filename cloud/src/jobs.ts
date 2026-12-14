@@ -274,6 +274,11 @@ export class JobManager {
     return [...this.jobs.values()].find((job) => job.tenantId === tenantId && job.help?.issueKey === helpIssueKey);
   }
 
+  /** A job is running on this unit, or queued for it alone. */
+  hasWorkFor(tenantId: string, unitId: string): boolean {
+    return [...this.jobs.values()].some((job) => job.tenantId === tenantId && (job.unitId === unitId || job.wantUnitId === unitId));
+  }
+
   /** The live (running, queued or waiting) run for a work item, if any. */
   activeRunForIssue(tenantId: string, issueKey: string): { runId: string; waiting: boolean; question?: string } | undefined {
     for (const job of this.jobs.values())
