@@ -1,0 +1,50 @@
+# Legion's checks on every push and pull request: type-check, every test
+# (Legion Cloud, the Bridge, the Forge app), test coverage, a dependency audit
+# and a scan for committed secrets.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            forge/package-lock.json
+      - name: Install
+        run: |
+          npm ci
+          npm --prefix forge ci
+      - name: Type-check
+        run: npm run typecheck
+      - name: Tests, with coverage
+        run: npm run coverage
+      - name: Dependency audit (what ships)
+        run: |
+          npm audit --omit=dev --audit-level=high
+          npm --prefix forge audit --omit=dev --audit-level=high
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan the whole history for committed secrets
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

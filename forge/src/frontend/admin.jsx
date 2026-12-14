@@ -196,17 +196,33 @@ function App() {
   const [removing, setRemoving] = useState();
   const [removeNote, setRemoveNote] = useState();
 
-  const load = () =>
+  // quiet: a background check that fails leaves the page as it is.
+  const load = (quiet = false) =>
     invoke("overview")
       .then((value) => {
         setOverview(value);
         setError(undefined);
       })
-      .catch((reason) => setError(String(reason?.message ?? reason)));
+      .catch((reason) => {
+        if (!quiet) setError(String(reason?.message ?? reason));
+      });
 
   useEffect(() => {
     load();
   }, []);
+
+  // While a pairing code is on screen, look for the new machine every few seconds,
+  // so "wants to join" appears without reloading the page (for up to 15 minutes).
+  const waitingForMachine = Boolean(pairing) && !(overview?.pending?.length > 0);
+  useEffect(() => {
+    if (!waitingForMachine) return undefined;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - started > 15 * 60_000) clearInterval(timer);
+      else load(true);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [waitingForMachine]);
 
   const pair = async () => {
     setBusy(true);

@@ -4,13 +4,19 @@
   "private": true,
   "type": "module",
   "description": "Legion: machines as Jira assignees (Atlassian Forge + Rovo agentConnector)",
-  "workspaces": ["cloud", "bridge"],
-  "engines": { "node": ">=24" },
+  "workspaces": [
+    "cloud",
+    "bridge"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "test": "node --test \"cloud/test/*.test.ts\" \"bridge/test/*.test.ts\" && npm --prefix forge test",
     "typecheck": "tsc -p tsconfig.json",
     "cloud": "node cloud/src/index.ts",
-    "bridge": "node bridge/src/index.ts"
+    "bridge": "node bridge/src/index.ts",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"**/test/**\" --test-coverage-exclude=\"**/node_modules/**\" \"cloud/test/*.test.ts\" \"bridge/test/*.test.ts\" && npm --prefix forge run coverage"
   },
   "devDependencies": {
     "@types/express": "^5.0",

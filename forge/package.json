@@ -6,13 +6,17 @@
   "description": "Legion Forge app: machine-class agents (rovo:agentConnector), the Dispatcher Rovo agent, and the admin page",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "lint": "forge lint"
+    "lint": "forge lint",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-exclude=\"test/**\" --test-coverage-exclude=\"**/node_modules/**\" test/*.test.js"
   },
   "dependencies": {
     "@forge/api": "^8.6.0",
-    "@forge/bridge": "^5.0.0",
-    "@forge/react": "^11.0.0",
-    "@forge/resolver": "^1.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
     "react": "^18.3.1"
+  },
+  "overrides": {
+    "prosemirror-view": "^1.44.4"
   }
 }
