@@ -226,7 +226,7 @@ function TrySample({ onDone }) {
       <Text>
         See a machine take a work item, with nothing to connect: Legion adds its practice machine (a Simulation Server it
         hosts), creates a sample work item in the project you pick and assigns it to Simulation Server. The run takes
-        about a minute; its progress and record appear on the work item.
+        under a minute; its progress and record appear on the work item.
       </Text>
       {projects && !options.length ? (
         <SectionMessage appearance="warning">
@@ -252,7 +252,7 @@ function TrySample({ onDone }) {
       {result?.ok && (
         <SectionMessage appearance="success" title={`${result.issueKey} is running on the Practice Server`}>
           <Text>
-            The machine will {result.sentence}. <Link href={`${base}/browse/${result.issueKey}`}>Open {result.issueKey}</Link> to
+            {result.sentence.replace(/\.*$/, ".")} <Link href={`${base}/browse/${result.issueKey}`}>Open {result.issueKey}</Link> to
             watch it: Legion's panel is in the right-hand column.
           </Text>
         </SectionMessage>
