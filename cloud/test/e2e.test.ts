@@ -1179,7 +1179,7 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
   assert.ok(result.texts.some((text) => /MB\/s on 1 thread over 1 s/.test(text)), result.texts.join(" | "));
   await fixture.legion.jobs.settled();
-  assert.match(comments(fixture, "PLAT-50")[0] ?? "", /Job: Processor benchmark \(hash data \(SHA-256\) for 1 s on 1 thread\)/);
+  assert.match(comments(fixture, "PLAT-50")[0] ?? "", /Job: Processor benchmark: hash data \(SHA-256\) for 1 s on 1 thread/);
 
   const after = await post(fixture, "/forge/panel", { issueKey: "PLAT-50" });
   assert.equal(after.run.outcome, "completed");
@@ -1189,7 +1189,7 @@ test("the panel lists the machines and jobs this site has, then the work item's 
   assert.equal(after.run.steps, undefined, "the panel polls without the step log");
   assert.equal(after.run.saving, false, "the record is written, so nothing is still on its way");
   // The run card: what it was asked to do, who started it, and the files it attached.
-  assert.equal(after.run.job, "Processor benchmark (hash data (SHA-256) for 1 s on 1 thread)");
+  assert.equal(after.run.job, "Processor benchmark: hash data (SHA-256) for 1 s on 1 thread");
   assert.deepEqual(after.run.by, { kind: "person", accountId: "user-1", actingFor: null, agentName: null, name: null });
   assert.deepEqual([...after.run.files].sort(), ["PLAT-50-chart.png", "PLAT-50-results.csv"], "attached together, so in either order");
 

@@ -216,7 +216,7 @@ export class JobManager {
     const chosen = this.jobSpec(input.request.job, wanted ? [wanted] : units);
     if (chosen && !refusal) {
       const check = checkValues(chosen, input.request.values ?? {}, wanted?.unitId);
-      this.event(runId, "job", `Job: ${chosen.label} (${describeJob(chosen, check.values)})`);
+      this.event(runId, "job", `Job: ${chosen.label}: ${describeJob(chosen, check.values)}`);
     }
     if (refusal) {
       this.event(runId, "refused", refusal);
