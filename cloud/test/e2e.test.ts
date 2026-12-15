@@ -1613,3 +1613,12 @@ test("five sites run the largest practice job at once (load check)", { skip: !pr
   for (const run of report) assert.equal(run.outcome, "done", JSON.stringify(run));
   assert.ok(report.filter((run) => run.waitedForTurn).length >= 1, "later sites were told they wait their turn");
 });
+
+test("the privacy policy and terms are served as pages, for the install link and the listing", async (t) => {
+  const fixture = await setup(t, { connect: false });
+  const privacy = await fetch(`${fixture.baseUrl}/privacy`);
+  assert.equal(privacy.status, 200);
+  assert.match(privacy.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await privacy.text(), /<title>Legion: privacy policy<\/title>[\s\S]*Legion privacy policy/);
+  assert.match(await (await fetch(`${fixture.baseUrl}/terms`)).text(), /<title>Legion: terms of use<\/title>/);
+});

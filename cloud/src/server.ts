@@ -17,8 +17,10 @@
 // - POST /forge/admin/remove        remove an approved machine from Legion (Jira admins)
 // - POST /pair                a Bridge swaps a pairing code for its credential (public, throttled)
 // - GET  /healthz
+// - GET  /privacy, /terms          the app's privacy policy and terms (PRIVACY.md, TERMS.md)
 // - WS   /bridge             Legion Bridges dial in here (see bridges.ts)
 
+import { readFileSync } from "node:fs";
 import type { AgentCard } from "@a2a-js/sdk";
 import { DefaultRequestHandler, InMemoryTaskStore } from "@a2a-js/sdk/server";
 import { jsonRpcHandler } from "@a2a-js/sdk/server/express";
@@ -177,6 +179,29 @@ export function createServer(options: ServerOptions): Express {
   app.set("trust proxy", "loopback");
   // 204 when healthy. 503 when a site's practice machine is enabled but not
   // connected: a count only, never which site (this endpoint is public).
+  // The privacy policy and terms the Marketplace listing and install link point to.
+  for (const [path, file, title] of [
+    ["/privacy", "PRIVACY.md", "Legion: privacy policy"],
+    ["/terms", "TERMS.md", "Legion: terms of use"],
+  ] as const) {
+    app.get(path, (_request, response) => {
+      let text: string;
+      try {
+        text = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+      } catch {
+        response.status(404).type("text/plain").send("Not found");
+        return;
+      }
+      const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      response
+        .type("text/html")
+        .send(
+          `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>` +
+            `<pre style="white-space:pre-wrap;font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem">${escaped}</pre>`,
+        );
+    });
+  }
+
   app.get("/healthz", (_request, response) => {
     const offline = options.practice && options.isOnline ? options.practice.offline(options.isOnline) : 0;
     if (offline > 0) response.status(503).type("text/plain").send(`${offline} practice machine(s) offline`);

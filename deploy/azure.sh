@@ -17,7 +17,7 @@ APP="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$(mktemp -d)"
 trap 'rm -rf "$BUNDLE"' EXIT
 
-cp -r "$APP"/package.json "$APP"/package-lock.json "$APP"/tsconfig.json "$APP"/cloud "$APP"/bridge "$APP"/protocol "$BUNDLE"/
+cp -r "$APP"/package.json "$APP"/package-lock.json "$APP"/tsconfig.json "$APP"/PRIVACY.md "$APP"/TERMS.md "$APP"/cloud "$APP"/bridge "$APP"/protocol "$BUNDLE"/
 rm -rf "$BUNDLE"/cloud/node_modules "$BUNDLE"/bridge/node_modules "$BUNDLE"/cloud/test
 (cd "$BUNDLE" && npm ci --omit=dev --no-audit --no-fund >/dev/null)
 
