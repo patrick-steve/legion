@@ -8,3 +8,7 @@ bridge.config.json
 .legion-credential.json
 dist/
 *.tgz
+
+# A rig's local settings (camera address)
+examples/smart-lamp/rig/rig.config.json
+__pycache__/
