@@ -12,6 +12,7 @@ import ForgeReconciler, {
   HelperMessage,
   Inline,
   Label,
+  Link,
   Lozenge,
   SectionMessage,
   Select,
@@ -20,6 +21,7 @@ import ForgeReconciler, {
   Text,
   Textfield,
   UserPicker,
+  useProductContext,
 } from "@forge/react";
 import { invoke } from "@forge/bridge";
 
@@ -183,6 +185,91 @@ function PendingMachine({ machine, classes, onDone }) {
   );
 }
 
+/**
+ * "Try a sample": the practice machine, a sample work item in a project the
+ * person picks, and its run, in one click. The quickest way to see Legion work.
+ */
+function TrySample({ onDone }) {
+  const context = useProductContext();
+  const base = (context?.siteUrl ?? "").replace(/\/$/, "");
+  const [projects, setProjects] = useState();
+  const [projectKey, setProjectKey] = useState();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState();
+
+  useEffect(() => {
+    invoke("sampleProjects")
+      .then((list) => {
+        setProjects(list ?? []);
+        setProjectKey(list?.[0]?.key);
+      })
+      .catch(() => setProjects([]));
+  }, []);
+
+  const go = async () => {
+    setBusy(true);
+    setResult(undefined);
+    try {
+      setResult(await invoke("trySample", { projectKey }));
+    } catch (reason) {
+      setResult({ ok: false, message: String(reason?.message ?? reason) });
+    } finally {
+      setBusy(false);
+      onDone();
+    }
+  };
+
+  const options = (projects ?? []).map((p) => ({ label: `${p.name} (${p.key})`, value: p.key }));
+  return (
+    <Stack space="space.100">
+      <Heading as="h2">Try a sample</Heading>
+      <Text>
+        See a machine take a work item, with nothing to connect: Legion adds its practice machine (a Simulation Server it
+        hosts), creates a sample work item in the project you pick and assigns it to Simulation Server. The run takes
+        about a minute; its progress and record appear on the work item.
+      </Text>
+      {projects && !options.length ? (
+        <SectionMessage appearance="warning">
+          <Text>You can't create work items in any project on this site, so there's nowhere to put the sample.</Text>
+        </SectionMessage>
+      ) : (
+        <Stack space="space.100">
+          <Label labelFor="sample-project">Project</Label>
+          <Select
+            inputId="sample-project"
+            isLoading={!projects}
+            options={options}
+            value={options.find((o) => o.value === projectKey)}
+            onChange={(option) => setProjectKey(option?.value)}
+          />
+          <Inline>
+            <Button appearance="primary" isDisabled={busy || !projectKey} onClick={go}>
+              {busy ? "Starting the sample…" : "Try a sample"}
+            </Button>
+          </Inline>
+        </Stack>
+      )}
+      {result?.ok && (
+        <SectionMessage appearance="success" title={`${result.issueKey} is running on the Practice Server`}>
+          <Text>
+            The machine will {result.sentence}. <Link href={`${base}/browse/${result.issueKey}`}>Open {result.issueKey}</Link> to
+            watch it: Legion's panel is in the right-hand column.
+          </Text>
+        </SectionMessage>
+      )}
+      {result && !result.ok && (
+        <SectionMessage appearance="warning">
+          <Text>
+            {result.message}
+            {result.issueKey ? " " : ""}
+            {result.issueKey && <Link href={`${base}/browse/${result.issueKey}`}>Open {result.issueKey}</Link>}
+          </Text>
+        </SectionMessage>
+      )}
+    </Stack>
+  );
+}
+
 function App() {
   const [overview, setOverview] = useState();
   const [error, setError] = useState();
@@ -296,6 +383,8 @@ function App() {
 
   return (
     <Stack space="space.300">
+      <TrySample onDone={() => load(true)} />
+
       <Heading as="h2">Machines</Heading>
       <Text>
         Each machine class is a Jira assignee. Assign a work item to it, and Legion picks a free unit, runs the job, asks

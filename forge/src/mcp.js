@@ -135,7 +135,7 @@ const pickUnit = (units, wanted) =>
   units.find((u) => u.unitId === wanted) ?? units.find((u) => norm(u.unitId) === norm(wanted) || norm(u.label) === norm(wanted));
 
 /** A Task (else the project's first standard type), created as the person. */
-async function createWorkItem(projectKey, summary, jira) {
+export async function createWorkItem(projectKey, summary, jira) {
   const types = await jira("GET", `/rest/api/3/issue/createmeta/${q(projectKey)}/issuetypes`);
   if (types.status === 404 || types.status === 403) return { error: `You can't create work items in ${projectKey}, or it doesn't exist.` };
   const list = Array.isArray(types.body?.issueTypes) ? types.body.issueTypes : Array.isArray(types.body?.values) ? types.body.values : [];

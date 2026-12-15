@@ -4,6 +4,7 @@ import ResolverModule from "@forge/resolver";
 import { assignToMachine, describeRun, listMachines } from "./machines.js";
 import { getMachineHistoryTool, getRunResultTool, listMachinesTool, runOnMachineTool, suggestAnswerTool } from "./mcp.js";
 import { answerQuestion, approveRun, assignMachine, clearJob, declineRun, loadPanel, saveJob } from "./panel.js";
+import { sampleProjects, trySample } from "./sample.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
 
 // @forge/resolver is CommonJS; under "type": "module" the default import is the
@@ -152,6 +153,11 @@ resolver.define("practice", async ({ payload }) => {
     return { ok: false, message };
   }
 });
+// "Try a sample": the practice machine, a sample work item and its run, as the person.
+resolver.define("sampleProjects", () => sampleProjects({ jira: jiraClient(true) }));
+resolver.define("trySample", ({ payload, context }) =>
+  trySample(payload?.projectKey, { jira: jiraClient(true), cloud, accountId: context?.accountId }),
+);
 export const adminResolver = resolver.getDefinitions();
 
 // --- Legion's panel on a work item ---------------------------------------------
