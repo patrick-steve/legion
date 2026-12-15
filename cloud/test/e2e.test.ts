@@ -29,6 +29,9 @@ function fakeJira() {
   // Who each work item is assigned to; `reassigned` is a person taking a task over in Jira.
   const assignees: Record<string, string> = {};
   const reassigned: Record<string, string> = {};
+  // Work item statuses as the transitions move them; `lockedWorkflow` refuses every change (403).
+  const statuses: Record<string, { name: string; category: string }> = {};
+  const lockedWorkflow = new Set<string>();
   const properties: Record<string, unknown> = {};
   let nextIssue = 100;
   const json = (value: unknown, status = 200) =>
@@ -52,7 +55,13 @@ function fakeJira() {
     }
     if (method === "GET" && path.endsWith("/transitions"))
       return json({ transitions: [{ id: "11", name: "Start", to: { name: "In Progress", statusCategory: { key: "indeterminate" } } }, { id: "31", name: "Finish", to: { name: "Done", statusCategory: { key: "done" } } }] });
-    if (method === "POST" && path.endsWith("/transitions")) return new Response(null, { status: 204 });
+    if (method === "POST" && path.endsWith("/transitions")) {
+      const target = decodeURIComponent(path.split("/")[5] ?? "");
+      if (lockedWorkflow.has(target)) return json({ errorMessages: ["You don't have permission to transition this issue."] }, 403);
+      const id = (JSON.parse(String(init?.body ?? "{}")) as { transition?: { id?: string } }).transition?.id;
+      statuses[target] = id === "31" ? { name: "Done", category: "done" } : { name: "In Progress", category: "indeterminate" };
+      return new Response(null, { status: 204 });
+    }
     if (method === "GET" && path.startsWith("/rest/api/3/issue/") && !path.includes("createmeta")) {
       const key = decodeURIComponent(path.split("/")[5]?.split("?")[0] ?? "");
       const summaries: Record<string, string> = {
@@ -78,6 +87,7 @@ function fakeJira() {
           description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Use the standard profile." }] }] },
           project: { key: "PLAT" },
           assignee: { accountId: reassigned[key] ?? assignees[key] ?? "agent-test-rig" },
+          status: { name: statuses[key]?.name ?? "To Do", statusCategory: { key: statuses[key]?.category ?? "new" } },
         },
         ...(path.includes("properties=legion-job") && savedJobs[key] ? { properties: { "legion-job": savedJobs[key] } } : {}),
       });
@@ -103,7 +113,7 @@ function fakeJira() {
       return json({ permissions: { ADMINISTER: { havePermission: true } } });
     return json({ error: "unexpected" }, 404);
   }) as typeof fetch;
-  return { calls, fetchImpl, savedJobs, properties, reassigned };
+  return { calls, fetchImpl, savedJobs, properties, reassigned, statuses, lockedWorkflow };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -1660,4 +1670,39 @@ test("a task someone took over is credited to them when the machine closes it", 
   assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
   assert.match(comments(fixture, "PLAT-100")[0] ?? "", /Legion closed this task for Priya\./);
   assert.equal(fixture.legion.store.fixedBefore(TENANT, "rig-01", "test-rig", "help", "Press the lamp's button")?.fixedBy, "user-2");
+});
+
+test("a machine moves its own work item: In Progress when its run starts, Done when it passes", async (t) => {
+  const fixture = await setup(t);
+  const result = await send(fixture, { issueKey: "PLAT-1" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  const moves = fixture.jira.calls.filter((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-1/transitions").map((call) => (call.body as any).transition.id);
+  assert.deepEqual(moves, ["11", "31"], "In Progress, then Done, in that order");
+  assert.equal(fixture.jira.statuses["PLAT-1"]?.name, "Done");
+  const record = comments(fixture, "PLAT-1").find((body) => body.includes("run record")) ?? "";
+  assert.match(record, /Moved PLAT-1 to In Progress/);
+  assert.match(record, /Moved PLAT-1 to Done/);
+});
+
+test("a failed run leaves its work item In Progress, never Done", async (t) => {
+  const tool = fileURLToPath(new URL("../../bridge/test/fixtures/tool.mjs", import.meta.url));
+  const fixture = await setup(t, {
+    units: [{ unitId: "cfd-01", classKey: "simulation-server", label: "CFD server 1", adapter: "shell", options: { command: [process.execPath, tool] } }],
+  });
+  assert.equal((await send(fixture, { issueKey: "SIM-7", classKey: "simulation-server" })).states.at(-1), "FAILED");
+  await fixture.legion.jobs.settled();
+  assert.equal(fixture.jira.statuses["SIM-7"]?.name, "In Progress");
+  assert.ok(!fixture.jira.calls.some((call) => call.method === "POST" && call.path === "/rest/api/3/issue/SIM-7/transitions" && (call.body as any).transition.id === "31"));
+});
+
+test("a workflow Legion may not change: the run still passes, and its record says why the status stayed", async (t) => {
+  const fixture = await setup(t);
+  fixture.jira.lockedWorkflow.add("PLAT-1");
+  const result = await send(fixture, { issueKey: "PLAT-1" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  const record = comments(fixture, "PLAT-1").find((body) => body.includes("run record")) ?? "";
+  assert.match(record, /Left PLAT-1 in To Do: Legion isn't allowed to change its status/);
+  assert.match(record, /Outcome/);
 });

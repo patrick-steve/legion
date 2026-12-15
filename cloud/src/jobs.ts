@@ -111,6 +111,8 @@ export class JobManager {
   private log: Logger;
   private selfCheckTimeoutMs: number;
   private jobs = new Map<string, Job>();
+  /** A run's In Progress move, so its Done move waits for it. */
+  private statusMoves = new Map<string, Promise<void>>();
   private queues = new Map<string, Job[]>();
   private selfChecks = new Map<string, (result: { passed: boolean; detail: string }) => void>();
   /** Pending Jira writes, so tests (and shutdown) can wait for them. */
@@ -539,6 +541,12 @@ export class JobManager {
       this.store.updateRun(job.runId, { unitId: unit.unitId });
       this.event(job.runId, "assigned", `Picked ${unit.label} (${unit.unitId})`);
       job.sink({ kind: "assigned", unit: { ...unit, state: "busy" } });
+      // A teammate moves its own ticket: In Progress while the machine works on it.
+      if (job.jira) {
+        const moving = this.moveWorkItem(job.runId, job.request.issueKey, job.jira, "indeterminate");
+        this.statusMoves.set(job.runId, moving);
+        this.background(moving, "work item status");
+      }
       return true;
     }
     return false;
@@ -863,18 +871,35 @@ export class JobManager {
     return key;
   }
 
+  /**
+   * Moves the work item to In Progress (a run started) or Done (it passed), and
+   * says so in the run's steps. If the workflow has no such transition, or the
+   * app may not change it, it says that instead; the run itself never fails on it.
+   */
+  private async moveWorkItem(runId: string, issueKey: string, jira: JiraClient, category: "indeterminate" | "done"): Promise<void> {
+    const result = await jira.moveToCategory(issueKey, category);
+    if (result.moved) this.event(runId, "status", `Moved ${issueKey} to ${result.to}`);
+    else if (result.reason !== "already there")
+      this.event(runId, "status", `Left ${issueKey}${result.from ? ` in ${result.from}` : ""}: ${result.reason}`);
+  }
+
   private finishRun(runId: string, outcome: Run["outcome"], summary: string, jira?: JiraClient): void {
     this.store.updateRun(runId, { outcome, summary, endedAt: this.now().toISOString() });
     if (!jira) return;
     const run = this.store.run(runId) as Run;
     const unit = run.unitId ? this.store.unit(run.tenantId, run.unitId) : undefined;
-    const record = runRecord({
-      run,
-      unit,
-      className: this.className(run.classKey),
-      events: this.store.runEvents(runId),
-    });
-    this.background(jira.addComment(run.issueKey, record), "run record", { tenantId: run.tenantId, issueKey: run.issueKey });
+    // A run that passed moves its work item to Done first, so the record says so. A failed run leaves it where it is.
+    const record = async () => {
+      // After its In Progress move, however short the run, so Done is where it ends up.
+      await this.statusMoves.get(runId)?.catch(() => {});
+      this.statusMoves.delete(runId);
+      if (outcome === "completed" && run.unitId) await this.moveWorkItem(runId, run.issueKey, jira, "done");
+      await jira.addComment(
+        run.issueKey,
+        runRecord({ run, unit, className: this.className(run.classKey), events: this.store.runEvents(runId) }),
+      );
+    };
+    this.background(record(), "run record", { tenantId: run.tenantId, issueKey: run.issueKey });
     // The same facts as searchable data on the work item (JQL: legionMachine, legionOutcome…).
     this.background(this.writeRunData(run.tenantId, run.issueKey, jira), "run data", { tenantId: run.tenantId, issueKey: run.issueKey });
   }

@@ -110,14 +110,48 @@ export class JiraClient {
 
   /** Moves an issue to its workflow's Done status (prefers one named "Done"). */
   async transitionToDone(issueKey: string): Promise<void> {
-    const path = `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`;
-    const body = (await this.request("GET", path)) as {
-      transitions?: { id: string; name?: string; to?: { name?: string; statusCategory?: { key?: string } } }[];
-    };
-    const done = (body.transitions ?? []).filter((transition) => transition.to?.statusCategory?.key === "done");
-    const chosen = done.find((transition) => /^done$/i.test(transition.to?.name ?? transition.name ?? "")) ?? done[0];
-    if (!chosen) throw new Error(`${issueKey} has no transition to a Done status`);
-    await this.request("POST", path, { transition: { id: chosen.id } });
+    const result = await this.moveToCategory(issueKey, "done", { skipIfThere: false });
+    if (!result.moved) throw new Error(`${issueKey}: ${result.reason}`);
+  }
+
+  /**
+   * Moves a work item to a status in a status category ("indeterminate" is In
+   * Progress, "done" is Done) through its workflow's own transitions, matched by
+   * category, not by name, so it works on any project's workflow. Never throws:
+   * it says why it didn't move.
+   */
+  async moveToCategory(
+    issueKey: string,
+    category: "indeterminate" | "done",
+    options: { skipIfThere?: boolean } = {},
+  ): Promise<{ moved: true; to: string } | { moved: false; from: string | null; reason: string }> {
+    const wanted = category === "done" ? /^done$/i : /^in progress$/i;
+    let from: string | null = null;
+    try {
+      if (options.skipIfThere !== false) {
+        const issue = (await this.request("GET", `/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=status`)) as {
+          fields?: { status?: { name?: string; statusCategory?: { key?: string } } };
+        };
+        from = issue.fields?.status?.name ?? null;
+        if (issue.fields?.status?.statusCategory?.key === category) return { moved: false, from, reason: "already there" };
+      }
+      const path = `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`;
+      const body = (await this.request("GET", path)) as {
+        transitions?: { id: string; name?: string; to?: { name?: string; statusCategory?: { key?: string } } }[];
+      };
+      const matching = (body.transitions ?? []).filter((transition) => transition.to?.statusCategory?.key === category);
+      const chosen = matching.find((transition) => wanted.test(transition.to?.name ?? transition.name ?? "")) ?? matching[0];
+      if (!chosen) return { moved: false, from, reason: `its workflow has no transition to ${category === "done" ? "a Done" : "an In Progress"} status from here` };
+      await this.request("POST", path, { transition: { id: chosen.id } });
+      return { moved: true, to: chosen.to?.name ?? chosen.name ?? (category === "done" ? "Done" : "In Progress") };
+    } catch (error) {
+      const status = error instanceof JiraError ? error.status : 0;
+      return {
+        moved: false,
+        from,
+        reason: status === 403 || status === 401 ? "Legion isn't allowed to change its status" : `Jira didn't accept the change (${status || String(error).slice(0, 80)})`,
+      };
+    }
   }
 
   async displayName(accountId: string): Promise<string | undefined> {

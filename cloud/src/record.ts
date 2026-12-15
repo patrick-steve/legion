@@ -167,7 +167,7 @@ export function runRecord(input: {
     lines.push([bold("Repair ticket: "), text(`${run.repairIssueKey} (machine taken out of service)${assigned ? `, assigned to ${assigned}` : ""}`)]);
   }
   const shown = events.filter((event) =>
-    ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback"].includes(event.kind),
+    ["job", "progress", "ask", "suggest", "answer", "help", "helped", "failed", "detail", "fault", "asked-for", "queued", "assigned", "handback", "status"].includes(event.kind),
   );
   // The job line (what was approved) always stays, however long the run.
   const job = shown.find((event) => event.kind === "job");
