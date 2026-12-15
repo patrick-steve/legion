@@ -266,7 +266,7 @@ test("the machine asks a question in Jira and resumes with the reply; the agent 
   assert.ok(!first.states.includes("INPUT_REQUIRED"), first.states.join(" "));
   assert.equal(first.states.at(-1), "COMPLETED", first.texts.join(" | "));
   assert.ok(
-    first.texts.some((text) => text.startsWith("The machine is asking: Which setting") && text.includes("Answer it in Legion's panel on this work item.")),
+    first.texts.some((text) => text.startsWith("Test rig 1 is asking: Which setting") && text.includes("Answer it in the Legion panel, in the right-hand column of this work item.")),
     first.texts.join(" | "),
   );
   assert.ok(first.texts.some((text) => text.includes("setting B")));
@@ -639,6 +639,16 @@ test("a run an agent proposed never starts until a person approves it, by any ro
   (fixture.jira.savedJobs["PLAT-61"] as any).proposal.status = "approved";
   const approved = await send(fixture, { classKey: "computer", issueKey: "PLAT-61" });
   assert.equal(approved.states.at(-1), "COMPLETED", approved.texts.join(" | "));
+});
+
+test("a work item assigned to a machine type with no machine on the site says how to connect one", async (t) => {
+  const fixture = await setup(t); // a Test Rig only
+  const result = await send(fixture, { classKey: "computer", issueKey: "PLAT-64" });
+  assert.equal(result.states.at(-1), "FAILED");
+  assert.equal(
+    result.texts.at(-1),
+    "No Computer is connected on this site yet. To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts. Nothing ran.",
+  );
 });
 
 test("an agent suggests an answer to the machine's question; the machine gets it only when a person approves", async (t) => {

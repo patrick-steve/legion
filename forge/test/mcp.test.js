@@ -158,7 +158,9 @@ test("run_on_machine creates a Task for the run when given a project and summary
 test("run_on_machine explains what's wrong in plain words", async () => {
   const f = fakes();
   assert.match((await runOnMachineTool({ machineType: "toaster" }, f)).message, /Pick a machineType: Test Rig, Simulation Server, Computer/);
-  assert.equal((await runOnMachineTool({ machineType: "Test Rig" }, f)).message, "No Test Rig is connected to this site.");
+  assert.equal((await runOnMachineTool({ machineType: "Test Rig" }, f)).message,
+    "No Test Rig is connected on this site yet. To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts. Nothing ran.",
+  );
   assert.match((await runOnMachineTool({ machineType: "Simulation Server", job: "dam break" }, f)).message, /has no job "dam break"\. Pick a job: cavity \(Lid-driven cavity flow\)/);
   assert.match((await runOnMachineTool({ machineType: "Simulation Server", values: '{"speed": 3}' }, f)).message, /has no value called "speed"\. Its values: reynolds, mesh/);
   assert.match((await runOnMachineTool({ machineType: "Simulation Server", unit: "cfd-09" }, f)).message, /There is no Simulation Server called "cfd-09"\. Units: CFD Server 1 \(cfd-01\)/);

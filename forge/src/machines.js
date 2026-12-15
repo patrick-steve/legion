@@ -53,14 +53,21 @@ export async function findAgentAccount(className, jira) {
   return matches[0];
 }
 
+/** Same wording as Legion Cloud's (jobs.ts notConnected): Jira lists every machine type as an assignee. */
+export const HOW_TO_CONNECT =
+  "To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts.";
+export const notConnected = (name) => `No ${name} is connected on this site yet. ${HOW_TO_CONNECT}`;
+
+/** Only types with at least one approved machine are listed. */
 export async function listMachines(cloud) {
   const overview = await cloud("/forge/machines", {});
-  const lines = overview.classes.map((c) => {
-    const units = c.units.length
-      ? c.units.map((u) => `${u.label}${u.unitId ? ` [${u.unitId}]` : ""} (${u.state}${u.reason ? `: ${u.reason}` : ""})`).join(", ")
-      : "none connected";
-    return `- ${c.name}: ${c.free} free of ${c.units.length}${c.restricted ? " · operators only" : ""} — ${units}`;
-  });
+  const lines = overview.classes
+    .filter((c) => c.units.length)
+    .map((c) => {
+      const units = c.units.map((u) => `${u.label}${u.unitId ? ` [${u.unitId}]` : ""} (${u.state}${u.reason ? `: ${u.reason}` : ""})`).join(", ");
+      return `- ${c.name}: ${c.free} free of ${c.units.length}${c.restricted ? " · operators only" : ""} — ${units}`;
+    });
+  if (!lines.length) return `No machines are connected on this site yet. ${HOW_TO_CONNECT}`;
   return `Machines on this site:\n${lines.join("\n")}`;
 }
 
@@ -78,6 +85,9 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
   const machineClass = machineClassFrom(payload?.machine);
   if (!machineClass)
     return { ok: false, message: `Pick one of: ${MACHINE_CLASSES.map((c) => c.name).join(", ")}.` };
+  const overview = await cloud("/forge/machines", {});
+  if (!overview.classes?.find((c) => c.key === machineClass.key)?.units.length)
+    return { ok: false, message: `${notConnected(machineClass.name)} ${issueKey} was not assigned.` };
   const unit = typeof payload?.unit === "string" ? payload.unit.trim().slice(0, 60) : "";
   const agent = await findAgentAccount(machineClass.name, jira);
   if (!agent)

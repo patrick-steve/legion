@@ -150,10 +150,11 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
     bus.publish(AgentEvent.statusUpdate({ taskId, contextId, status: value, metadata: {} } as never));
 
   /** A machine's question, as the agent session shows it while the run waits. */
-  const asking = (question: string) => `The machine is asking: ${question}\n\nAnswer it in Legion's panel on this work item.`;
+  const asking = (question: string, machine?: string) =>
+    `${machine ?? "The machine"} is asking: ${question}\n\nAnswer it in the Legion panel, in the right-hand column of this work item.`;
 
   /** Publishes job updates until the task ends (a question keeps it working). */
-  const stream = async (queue: UpdateQueue, bus: Bus, taskId: string, contextId: string) => {
+  const stream = async (queue: UpdateQueue, bus: Bus, taskId: string, contextId: string, machine?: string) => {
     for (;;) {
       const update = await queue.next();
       const say = (state: TaskState, body: string) => publishStatus(bus, taskId, contextId, status(state, taskId, contextId, body));
@@ -167,6 +168,7 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
           );
           break;
         case "assigned":
+          machine = update.unit.label;
           say(TaskState.TASK_STATE_WORKING, `Running on ${update.unit.label} (${update.unit.unitId}).`);
           break;
         case "progress":
@@ -207,7 +209,7 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
           // input-required, so an answer given in Legion's panel
           // would leave the agent session at "Needs input" (live, PLAT-33545).
           // While working, Jira re-reads it about once a minute and sees it end.
-          say(TaskState.TASK_STATE_WORKING, asking(update.question));
+          say(TaskState.TASK_STATE_WORKING, asking(update.question, machine));
           break;
         case "done":
           say(TaskState.TASK_STATE_COMPLETED, `Done: ${update.summary}\n\nThe run record is on the work item.`);
@@ -263,7 +265,7 @@ The machine is fine and stays in service. The run record is on the work item.`,
         if (jobs.isWaiting(existing.id) && jobs.rebind(existing.id, queue.push)) {
           publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, "Got it, passing your answer to the machine."));
           jobs.answer(existing.id, invocation.text || "(empty reply)");
-          await stream(queue, bus, taskId, contextId);
+          await stream(queue, bus, taskId, contextId, existing.unitId ? store.unit(tenantId, existing.unitId)?.label : undefined);
         } else {
           publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, "This run is already in progress."));
         }
@@ -298,9 +300,11 @@ The machine is fine and stays in service. The run record is on the work item.`,
       if (active) {
         const queue = new UpdateQueue();
         jobs.rebind(active.runId, queue.push, { taskId });
-        const first = active.waiting ? asking(active.question ?? "The machine needs input.") : `${className} is already running this work item.`;
+        const first = active.waiting
+          ? asking(active.question ?? "What should I do next?", active.machine)
+          : `${className} is already running this work item.`;
         publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, first));
-        await stream(queue, bus, taskId, contextId);
+        await stream(queue, bus, taskId, contextId, active.machine);
         return;
       }
 

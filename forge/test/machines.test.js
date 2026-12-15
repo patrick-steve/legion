@@ -15,6 +15,17 @@ function fakeJira({ users, assignee = null, putStatus = 204 } = {}) {
   return { jira, calls };
 }
 
+/** Legion Cloud with one Test Rig and one Simulation Server connected; other calls are recorded. */
+const MACHINES = {
+  classes: [
+    { key: "test-rig", name: "Test Rig", free: 1, units: [{ unitId: "rig-01", label: "Rig 1", state: "ready" }] },
+    { key: "simulation-server", name: "Simulation Server", free: 1, units: [{ unitId: "cfd-01", label: "CFD 1", state: "ready" }] },
+    { key: "computer", name: "Computer", free: 0, units: [] },
+  ],
+};
+const fakeCloud = (calls = [], other = async () => {}) => async (path, body) =>
+  path === "/forge/machines" ? MACHINES : (calls.push({ path, body }), other(path, body));
+
 const USERS = [
   { accountId: "old-rig", accountType: "app", displayName: "Test Rig", active: false },
   { accountId: "human", accountType: "atlassian", displayName: "Test Rig", active: true },
@@ -42,7 +53,7 @@ test("the agent account lookup skips deactivated accounts and people with the sa
 test("the Dispatcher announces itself to Legion Cloud, then assigns as the user", async () => {
   const { jira, calls } = fakeJira({ users: USERS });
   const cloudCalls = [];
-  const cloud = async (path, body) => cloudCalls.push({ path, body });
+  const cloud = fakeCloud(cloudCalls);
   const result = await assignToMachine({ issueKey: "plat-12", machine: "Test Rig" }, { jira, cloud, accountId: "user-1" });
   assert.equal(result.ok, true, result.message);
   assert.deepEqual(cloudCalls, [
@@ -54,7 +65,7 @@ test("the Dispatcher announces itself to Legion Cloud, then assigns as the user"
 
 test("assignment refuses bad input and reports Jira refusals plainly", async () => {
   const { jira } = fakeJira({ users: USERS });
-  const cloud = async () => {};
+  const cloud = fakeCloud();
   assert.equal((await assignToMachine({ issueKey: "nope", machine: "Test Rig" }, { jira, cloud })).ok, false);
   assert.match((await assignToMachine({ issueKey: "PLAT-1", machine: "toaster" }, { jira, cloud })).message, /Pick one of/);
   const refused = fakeJira({ users: USERS, putStatus: 403 });
@@ -66,7 +77,7 @@ test("assignment refuses bad input and reports Jira refusals plainly", async () 
 test("the Dispatcher can ask for a specific unit; an unknown unit stops the assignment", async () => {
   const { jira, calls } = fakeJira({ users: USERS });
   const cloudCalls = [];
-  const cloud = async (path, body) => cloudCalls.push({ path, body });
+  const cloud = fakeCloud(cloudCalls);
   const result = await assignToMachine({ issueKey: "SIM-4", machine: "sim server", unit: " cfd-02 " }, { jira, cloud, accountId: "user-1" });
   assert.equal(result.ok, true, result.message);
   assert.match(result.message, /run on cfd-02/);
@@ -80,12 +91,12 @@ test("the Dispatcher can ask for a specific unit; an unknown unit stops the assi
   assert.ok(calls.some((call) => call.method === "PUT"));
 
   const refused = fakeJira({ users: USERS });
-  const unknown = async () => {
+  const unknown = fakeCloud([], async () => {
     const error = new Error("422");
     error.status = 422;
     error.body = JSON.stringify({ error: 'There is no Simulation Server called "cfd-09". Units: CFD 1 (cfd-01).' });
     throw error;
-  };
+  });
   const no = await assignToMachine({ issueKey: "SIM-4", machine: "Simulation Server", unit: "cfd-09" }, { jira: refused.jira, cloud: unknown, accountId: "user-1" });
   assert.equal(no.ok, false);
   assert.match(no.message, /no Simulation Server called "cfd-09".*Nothing was assigned/);
@@ -94,7 +105,7 @@ test("the Dispatcher can ask for a specific unit; an unknown unit stops the assi
 
 test("an issue already on the machine is not reassigned", async () => {
   const { jira, calls } = fakeJira({ users: USERS, assignee: { accountId: "rig" } });
-  const result = await assignToMachine({ issueKey: "PLAT-1", machine: "Test Rig" }, { jira, cloud: async () => {} });
+  const result = await assignToMachine({ issueKey: "PLAT-1", machine: "Test Rig" }, { jira, cloud: fakeCloud() });
   assert.match(result.message, /already assigned/);
   assert.equal(calls.some((call) => call.method === "PUT"), false);
 });
@@ -107,5 +118,17 @@ test("the machine list reads well for Rovo", async () => {
     ],
   }));
   assert.match(text, /Test Rig: 0 free of 1 · operators only — Rig 1 \[rig-01\] \(out-of-service: Motor stalled\)/);
-  assert.match(text, /Simulation Server: 0 free of 0 — none connected/);
+  assert.doesNotMatch(text, /Simulation Server/, "a type with no machine is not listed");
+  assert.equal(
+    await listMachines(async () => ({ classes: [{ key: "test-rig", name: "Test Rig", free: 0, units: [] }] })),
+    "No machines are connected on this site yet. To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts.",
+  );
+});
+
+test("assigning to a type with no machine says how to connect one, and assigns nothing", async () => {
+  const { jira, calls } = fakeJira({ users: USERS });
+  const result = await assignToMachine({ issueKey: "PLAT-5", machine: "Computer" }, { jira, cloud: fakeCloud() });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /^No Computer is connected on this site yet\. To connect one, a Jira admin opens .* PLAT-5 was not assigned\.$/);
+  assert.equal(calls.some((call) => call.method === "PUT"), false);
 });

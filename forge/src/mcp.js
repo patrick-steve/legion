@@ -18,7 +18,7 @@
 // path, body?)` as the person, `jiraText(path)` for raw file content and
 // `cloud(path, body)` — and are tested without Forge (test/mcp.test.js).
 
-import { MACHINE_CLASSES, machineClassFrom } from "./machines.js";
+import { HOW_TO_CONNECT, MACHINE_CLASSES, machineClassFrom, notConnected } from "./machines.js";
 import { SAVED_JOB_PROPERTY, myName, postNote, saveJob } from "./panel.js";
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$/;
@@ -78,7 +78,7 @@ export async function listMachinesTool({ cloud }) {
   if (!machineTypes.length)
     return {
       machineTypes,
-      note: "No machines are connected to this site yet. A Jira admin connects one from Apps → Legion machines → Connect a machine, then runs `npx legion-bridge --code <code>` on that computer.",
+      note: `No machines are connected on this site yet. ${HOW_TO_CONNECT}`,
     };
   return {
     machineTypes,
@@ -171,7 +171,7 @@ export async function runOnMachineTool(payload, { jira, appJira, cloud, accountI
   if (!machineClass) return fail(`Pick a machineType: ${MACHINE_CLASSES.map((c) => c.name).join(", ")}. list_machines shows which are connected.`);
   const overview = await cloud("/forge/machines", {});
   const info = overview.classes.find((c) => c.key === machineClass.key);
-  if (!info?.units.length) return fail(`No ${machineClass.name} is connected to this site.`);
+  if (!info?.units.length) return fail(`${notConnected(machineClass.name)} Nothing ran.`);
 
   const jobs = info.jobs ?? [];
   const job = pickJob(jobs, typeof payload?.job === "string" ? payload.job.trim() : "");

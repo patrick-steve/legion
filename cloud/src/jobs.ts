@@ -19,6 +19,12 @@ export interface BridgeLink {
   send(tenantId: string, unitId: string, message: CloudMessage): boolean;
 }
 
+/** What to say when a machine type has no machine on the site (Jira lists every type as an assignee). */
+export const notConnected = (name: string) =>
+  `No ${name} is connected on this site yet. ${HOW_TO_CONNECT}`;
+export const HOW_TO_CONNECT =
+  "To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts.";
+
 export type JobUpdate =
   | { kind: "queued"; position: number; busy: number; unit?: string }
   | { kind: "assigned"; unit: StoredUnit }
@@ -280,10 +286,12 @@ export class JobManager {
   }
 
   /** The live (running, queued or waiting) run for a work item, if any. */
-  activeRunForIssue(tenantId: string, issueKey: string): { runId: string; waiting: boolean; question?: string } | undefined {
+  activeRunForIssue(tenantId: string, issueKey: string): { runId: string; waiting: boolean; question?: string; machine?: string } | undefined {
     for (const job of this.jobs.values())
-      if (job.tenantId === tenantId && job.request.issueKey === issueKey)
-        return { runId: job.runId, waiting: job.waiting, question: job.question };
+      if (job.tenantId === tenantId && job.request.issueKey === issueKey) {
+        const machine = job.unitId ? this.store.unit(tenantId, job.unitId)?.label : undefined;
+        return { runId: job.runId, waiting: job.waiting, question: job.question, ...(machine ? { machine } : {}) };
+      }
     return undefined;
   }
 
@@ -476,7 +484,7 @@ export class JobManager {
   private nothingConnected(tenantId: string, classKey: string): string {
     const name = this.className(classKey);
     const waiting = this.store.pendingUnits(tenantId).filter((unit) => unit.classKey === classKey);
-    if (!waiting.length) return `No ${name} is connected to this site yet.`;
+    if (!waiting.length) return `${notConnected(name)} Nothing ran.`;
     const names = waiting.map((unit) => `${unit.label} (${unit.unitId})`).join(", ");
     return `No ${name} can take work yet: ${names} ${waiting.length === 1 ? "is" : "are"} waiting for a Jira admin to approve ${waiting.length === 1 ? "it" : "them"} on Legion's admin page. Nothing ran.`;
   }
