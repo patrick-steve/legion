@@ -15,7 +15,7 @@ import {
   velocityPng,
   withinLimit,
 } from "../connectors/openfoam/case.mjs";
-import { checkValues, describeJob, refusalText } from "../../protocol/connector.ts";
+import { checkValues, describeJob, parseJobSpec, refusalText } from "../../protocol/connector.ts";
 import { connectorFor } from "../src/connector.ts";
 
 const settingsOf = (text: string) => {
@@ -171,10 +171,11 @@ test("the built-in openfoam connector loads, and says in one line what it will r
 
 test("a yes/no value can pick the words of a job's sentence (the Smart Lamp's flash)", () => {
   const lamp = JSON.parse(readFileSync(new URL("../../examples/smart-lamp/rig/connector.json", import.meta.url), "utf8"));
-  const job = lamp.jobs[0];
+  const job = parseJobSpec(lamp.jobs[0])!;
+  assert.ok(job, "the Smart Lamp's job is valid");
   assert.equal(
     describeJob(job, checkValues(job, { toggles: 50, interval: 400, flash: true }).values),
-    "flash the Smart Lamp's firmware, ask a person to press its pairing button, then toggle it 50 times, 400 ms apart, checking each toggle with its camera",
+    "flash the Smart Lamp's firmware, ask a person to press its pairing button, then toggle it 50 times, 400 ms apart, checking each with its camera",
   );
-  assert.match(describeJob(job, checkValues(job, { flash: false }).values), /^keep the Smart Lamp's current firmware, ask a person/);
+  assert.match(describeJob(job, checkValues(job, { flash: false }).values), /^keep the Smart Lamp's firmware, ask a person/);
 });
