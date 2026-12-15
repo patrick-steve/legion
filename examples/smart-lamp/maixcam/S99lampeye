@@ -1,0 +1,23 @@
+#!/bin/sh
+# Boot script for the Smart Lamp rig's camera (installed by install.sh).
+# MaixCAM's own launcher and MaixVision server use the camera too: with them
+# running, camera reads stall after 7-20 s and the board can freeze. The rig's
+# MaixCAM does one job, so they are stopped and lamp_eye.py runs instead.
+# Undo: rm /etc/init.d/S99lampeye and reboot.
+case "$1" in
+  start)
+    printf "Starting lamp eye: "
+    killall launcher_daemon launcher maixvision_server 2>/dev/null
+    sleep 1
+    (cd /root && nohup python3 -u /root/lamp_eye.py > /root/lamp_eye.log 2>&1 < /dev/null &)
+    echo "OK"
+    ;;
+  stop)
+    printf "Stopping lamp eye: "
+    pkill -f lamp_eye.py
+    echo "OK"
+    ;;
+  restart)
+    "$0" stop; sleep 1; "$0" start
+    ;;
+esac
