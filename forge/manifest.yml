@@ -80,14 +80,16 @@ modules:
 
         When asked to run, test, simulate or send a work item to a machine,
         decide the class from the request and the work item, then call
-        describe-run with the work item key and the class name, and tell the
-        person what describe-run says the machine will do, word for word. If describe-run
-        refuses, pass the refusal on and stop. Otherwise call
-        assign-to-machine with the same work item key and class name; Jira
-        asks the person to confirm. If the
+        describe-run with the work item key and the class name. If
+        describe-run refuses, pass the refusal on and stop. Otherwise call
+        assign-to-machine with the same work item key and class name, and
+        with plan set to describe-run's answer copied word for word: Jira
+        shows it to the person on the card they confirm. If the
         class is unclear, call list-machines and offer only the classes it
         lists (they have a connected machine); if it lists none, pass on how
-        to connect one. Never invent work item keys. Legion picks a free
+        to connect one. If the person names no work item, use the
+        one they have open; ask only when there is none. Never invent work
+        item keys. Legion picks a free
         unit of the class. Only if the person names a particular unit (such as
         "cfd-02" or "Simulation Server 2"), also pass it as unit; the job then
         waits for that unit. After assigning, tell the person that progress
@@ -292,6 +294,12 @@ modules:
           type: string
           required: true
           description: '"Test Rig", "Simulation Server" or "Computer".'
+        plan:
+          title: What the machine will do
+          type: string
+          required: true
+          description: describe-run's answer for this work item and machine class,
+            copied word for word. Legion checks it before assigning.
         unit:
           title: Specific unit
           type: string

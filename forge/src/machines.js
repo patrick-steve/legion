@@ -88,6 +88,9 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
   const unit = typeof payload?.unit === "string" ? payload.unit.trim().slice(0, 60) : "";
   const plan = await describeRun({ issueKey, machine: machineClass.name, unit }, { jira, cloud });
   if (!plan.ok) return { ok: false, message: `${plan.message.replace(/ Nothing ran\.$/, "")} ${issueKey} was not assigned.` };
+  // The person confirmed the card showing `plan`: it must be what will really run.
+  if (typeof payload?.plan === "string" && payload.plan.trim() && same(payload.plan) !== same(plan.message))
+    return { ok: false, message: `What the machine will do is: ${plan.message} That isn't what you were shown, so ${issueKey} was not assigned. Ask again to confirm it.` };
   const agent = await findAgentAccount(machineClass.name, jira);
   if (!agent)
     return { ok: false, message: `The ${machineClass.name} agent is not set up on this site yet. Ask an admin to check the app installation.` };
@@ -122,6 +125,7 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
 }
 
 const SAVED_JOB_PROPERTY = "legion-job"; // as in panel.js
+const same = (text) => text.toLowerCase().replace(/[^a-z0-9×.,=]+/g, " ").replace(/[.\s]+$/, "").trim();
 
 /**
  * What the machine will do if this work item is assigned to it, in the same

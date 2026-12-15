@@ -164,3 +164,22 @@ test("the Dispatcher says what the machine will do, in the panel's words, before
   // A job saved for another machine type isn't used; a type with no machine is refused.
   assert.match((await describeRun({ issueKey: "PLAT-7", machine: "Computer" }, { jira, cloud })).message, /^No Computer is connected on this site yet\./);
 });
+
+test("the card a person confirms shows what the machine will do, and it must be what really runs", async () => {
+  const saved = { classKey: "simulation-server", job: "cavity", values: {}, unitId: null };
+  const sentence = "A free Simulation Server will run the lid-driven cavity flow at Reynolds number 100 on a 20 × 20 grid to t = 0.5 s, with a 0.005 s time step.";
+  const sim = { ...MACHINES, classes: MACHINES.classes.map((c) => (c.key === "simulation-server" ? { ...c, jobs: [{ id: "cavity", label: "Lid-driven cavity flow" }] } : c)) };
+  const cloud = async (path) => (path === "/forge/machines" ? sim : path === "/forge/job-check" ? { ok: true, missing: [], sentence } : undefined);
+  const run = async (plan) => {
+    const { jira: base, calls } = fakeJira({ users: USERS });
+    const jira = async (method, path, body) =>
+      method === "GET" && path.includes("properties=") ? { status: 200, body: { fields: {}, properties: { "legion-job": saved } } } : base(method, path, body);
+    return { result: await assignToMachine({ issueKey: "PLAT-8", machine: "Simulation Server", plan }, { jira, cloud, accountId: "user-1" }), calls };
+  };
+  const shown = await run(`  ${sentence.toUpperCase()}  `); // spacing and case don't matter
+  assert.equal(shown.result.ok, true, shown.result.message);
+  const other = await run("A free Simulation Server will run the lid-driven cavity flow at Reynolds number 2,000.");
+  assert.equal(other.result.ok, false);
+  assert.match(other.result.message, /^What the machine will do is: A free Simulation Server .* That isn't what you were shown, so PLAT-8 was not assigned\./);
+  assert.equal(other.calls.some((call) => call.method === "PUT"), false);
+});
