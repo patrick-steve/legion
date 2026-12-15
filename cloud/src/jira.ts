@@ -108,6 +108,18 @@ export class JiraClient {
     await this.request("PUT", `/rest/api/3/issue/${encodeURIComponent(issueKey)}/assignee`, { accountId });
   }
 
+  /** Moves an issue to its workflow's Done status (prefers one named "Done"). */
+  async transitionToDone(issueKey: string): Promise<void> {
+    const path = `/rest/api/3/issue/${encodeURIComponent(issueKey)}/transitions`;
+    const body = (await this.request("GET", path)) as {
+      transitions?: { id: string; name?: string; to?: { name?: string; statusCategory?: { key?: string } } }[];
+    };
+    const done = (body.transitions ?? []).filter((transition) => transition.to?.statusCategory?.key === "done");
+    const chosen = done.find((transition) => /^done$/i.test(transition.to?.name ?? transition.name ?? "")) ?? done[0];
+    if (!chosen) throw new Error(`${issueKey} has no transition to a Done status`);
+    await this.request("POST", path, { transition: { id: chosen.id } });
+  }
+
   async displayName(accountId: string): Promise<string | undefined> {
     try {
       const body = (await this.request(

@@ -17,6 +17,8 @@
 //   @legion help <step>            asks a person to do one physical step (a Jira task on
 //                                  their board); "done" arrives as one line on stdin when
 //                                  they mark it Done. Check it really was done if you can.
+//   @legion helped <what it saw>   the machine saw that step done itself: Legion moves the
+//                                  task to Done for the person; "done" then arrives as usual.
 //   @legion attach <file> [type]   attaches a result file (path relative to the work folder)
 //   @legion detail <text>          adds a line of detail to the final failed/fault report
 //   @legion done <summary>         finished
@@ -197,6 +199,10 @@ export function createShellAdapter(options: Record<string, unknown> = {}): Adapt
               },
               () => {}, // canceled: the abort handler stops the tool
             );
+            return;
+          case "helped":
+            // The machine saw its help step done: Legion closes the task, then "done" comes on stdin.
+            if (text.trim()) context.emit({ kind: "help_seen", seen: text.trim() });
             return;
           case "attach":
             attachments.push(attach(parsed.rest.trim()));

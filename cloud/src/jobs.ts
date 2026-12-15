@@ -11,7 +11,7 @@
 import { checkValues, describeJob, type JobSpec, type JobValues, readAnswer, refusalText, unreadableText } from "../../protocol/connector.ts";
 import type { CloudMessage, JobEvent, JobRequest } from "../../protocol/protocol.ts";
 import { type JiraClient, JiraError } from "./jira.ts";
-import { helpDescription, repairDescription, RUN_PROPERTY, runProperty, runRecord } from "./record.ts";
+import { helpDescription, PRODUCT_NAME, repairDescription, RUN_PROPERTY, runProperty, runRecord } from "./record.ts";
 import type { Run, Store, StoredUnit } from "./store.ts";
 
 export interface BridgeLink {
@@ -28,7 +28,7 @@ export const HOW_TO_CONNECT =
 export type JobUpdate =
   | { kind: "queued"; position: number; busy: number; unit?: string }
   | { kind: "assigned"; unit: StoredUnit }
-  | Exclude<JobEvent, { kind: "fault" | "needs_help" }>
+  | Exclude<JobEvent, { kind: "fault" | "needs_help" | "help_seen" }>
   /** The machine asked a person for one step; helpIssueKey is the Jira task (null if Jira isn't reachable). */
   | { kind: "needs_help"; step: string; helpIssueKey: string | null; assigneeName: string | null }
   | { kind: "fault"; reason: string; repairIssueKey: string | null }
@@ -80,7 +80,8 @@ type Job = {
   suggestion?: Suggestion;
   answerByComment: boolean;
   /** The open help request, while the machine waits for a person. */
-  help?: { step: string; issueKey: string | null };
+  /** seen: the machine saw the step done before its Jira task existed. */
+  help?: { step: string; issueKey: string | null; assignee?: string | null; seen?: string };
 };
 
 /** An AI agent's answer to a machine's question. It goes to the machine only when a person approves it. */
@@ -580,6 +581,12 @@ export class JobManager {
       case "needs_help":
         this.background(this.askForHelp(job, event.step), "help request");
         return;
+      case "help_seen":
+        if (!job.help) return; // already Done by a person: the machine has its go-ahead
+        job.help.seen = event.seen;
+        if (job.help.issueKey || !job.jira) this.background(this.helpSeen(job), "help seen");
+        // else: the task is still being created; askForHelp closes it once it exists
+        return;
       case "artifact":
         this.event(job.runId, "artifact", `Result: ${event.name}`);
         // Every result file lands on the work item, text or binary.
@@ -664,6 +671,7 @@ export class JobManager {
       return;
     }
     job.help.issueKey = key;
+    job.help.assignee = helper;
     const assigneeName = helper ? ((await jira.displayName(helper)) ?? null) : null;
     if (helper)
       await jira.assign(key, helper).catch((error) => this.log.warn({ error: String(error) }, "[jobs] could not assign the help request"));
@@ -674,6 +682,42 @@ export class JobManager {
       `Help request ${key} ${assigneeName ? `assigned to ${assigneeName}` : "created (nobody to assign it to)"}${before && assigneeName ? ` (did it before, in ${before.issueKey})` : ""}`,
     );
     job.sink({ kind: "needs_help", step, helpIssueKey: key, assigneeName });
+    if (job.help?.issueKey === key && job.help.seen) await this.helpSeen(job);
+  }
+
+  /**
+   * The machine saw its help step done: Legion moves the task to Done itself,
+   * credits the person it was assigned to, and the job carries on. Jira then
+   * reports the task closed, which finds nothing waiting.
+   */
+  private async helpSeen(job: Job): Promise<void> {
+    const help = job.help;
+    if (!help?.seen || !job.unitId) return;
+    job.help = undefined;
+    const unit = this.store.unit(job.tenantId, job.unitId);
+    const label = unit?.label ?? "The machine";
+    const at = new Date().toISOString().slice(11, 19);
+    const key = help.issueKey;
+    let closed = false;
+    if (key && job.jira) {
+      const jira = job.jira;
+      const name = help.assignee ? ((await jira.displayName(help.assignee)) ?? null) : null;
+      try {
+        await jira.transitionToDone(key);
+        closed = true;
+        await jira.addComment(key, note(`${label} saw this done: ${help.seen} at ${at} UTC. ${PRODUCT_NAME} closed this task${name ? ` for ${name}` : ""}.`));
+        if (help.assignee) this.store.problemFixed(job.tenantId, key, help.assignee);
+      } catch (error) {
+        this.log.warn({ error: String(error) }, "[jobs] could not close the help request");
+        this.event(job.runId, "progress", `${label} saw ${key} done, but ${PRODUCT_NAME} couldn't move it to Done in Jira. Carrying on; close it by hand.`);
+      }
+    }
+    if (!this.jobs.has(job.runId)) return;
+    this.store.updateRun(job.runId, { outcome: "running" });
+    const text = closed ? `${key} is Done: ${label} saw it done (${help.seen}). Carrying on.` : `${label} saw it done (${help.seen}). Carrying on.`;
+    this.event(job.runId, "helped", text);
+    this.link.send(job.tenantId, job.unitId, { type: "job-help-done", jobId: job.runId });
+    job.sink({ kind: "progress", text });
   }
 
   /**

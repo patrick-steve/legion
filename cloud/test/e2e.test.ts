@@ -47,6 +47,9 @@ function fakeJira() {
       }
       return id in properties ? json({ key: property[2], value: properties[id] }) : json({ errorMessages: ["not found"] }, 404);
     }
+    if (method === "GET" && path.endsWith("/transitions"))
+      return json({ transitions: [{ id: "11", name: "Start", to: { name: "In Progress", statusCategory: { key: "indeterminate" } } }, { id: "31", name: "Finish", to: { name: "Done", statusCategory: { key: "done" } } }] });
+    if (method === "POST" && path.endsWith("/transitions")) return new Response(null, { status: 204 });
     if (method === "GET" && path.startsWith("/rest/api/3/issue/") && !path.includes("createmeta")) {
       const key = decodeURIComponent(path.split("/")[5]?.split("?")[0] ?? "");
       const summaries: Record<string, string> = {
@@ -62,6 +65,7 @@ function fakeJira() {
         "PLAT-30": "help",
         "PLAT-31": "help",
         "PLAT-32": "help",
+        "PLAT-34": "help-seen",
         "AUTO-5": "help",
       };
       return json({
@@ -979,6 +983,20 @@ test("a machine that needs a person puts a task on their board, waits, and carri
   assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100" }), { result: "not-waiting" }, "closing it twice does nothing");
 });
 
+test("a machine that sees its help step done closes the task itself, credits the person, and carries on", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const running = send(fixture, { issueKey: "PLAT-34" });
+  const result = await running;
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  const move = fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-100/transitions");
+  assert.deepEqual(move?.body, { transition: { id: "31" } }, "moved to Done");
+  assert.match(comments(fixture, "PLAT-100")[0] ?? "", /"Test rig 1 saw this done: the lamp reported its button was pressed at \d\d:\d\d:\d\d UTC\. Legion closed this task for Pat\."/);
+  assert.ok(result.texts.some((text) => text.includes("PLAT-100 is Done: Test rig 1 saw it done (the lamp reported its button was pressed). Carrying on.")), result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => text.includes('carried on after "done"')), "the tool got its go-ahead on stdin, once");
+  assert.equal(fixture.legion.store.fixedBefore(TENANT, "rig-01", "test-rig", "help", "Press the lamp's button")?.fixedBy, "user-1", "the person is credited, not the app");
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-100", resolution: "Done", status: "Done" }), { result: "not-waiting" }, "Jira's own report of the close finds nothing waiting");
+});
+
 test("a help request closed as Won't Do stops the job cleanly; the machine stays in service", async (t) => {
   const fixture = await setup(t, { units: [helpUnit] });
   const running = send(fixture, { issueKey: "PLAT-31" });
@@ -1131,12 +1149,16 @@ test("mains vs battery: the laptop asks a person to unplug it, and doesn't take 
   assert.equal(helpTasks()[1].summary, "PC 1 needs help: It still reports mains power. Unplug its power cable, so the second run is on battery.");
   await waitFor(() => fixture.jira.calls.filter((call) => call.path === "/rest/api/3/issueLink").length === 2);
 
+  // Unplugged: the laptop sees it within 2 s and closes the task itself, for the person.
   writeFileSync(fixture.powerFile, "battery");
-  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-101", actorAccountId: "user-1" }), { result: "resumed" });
+  await waitFor(() => fixture.jira.calls.some((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-101/transitions"), 20_000);
+  assert.match(comments(fixture, "PLAT-101")[0] ?? "", /"PC 1 saw this done: it switched to battery power at \d\d:\d\d:\d\d UTC\. Legion closed this task for Pat\."/);
+  assert.deepEqual(await helpDone(fixture, { issueKey: "PLAT-101", actorAccountId: "user-1" }), { result: "not-waiting" }, "Jira's report of the close finds nothing waiting");
   await waitFor(() => ended(updates) !== undefined, 20_000);
   const end = ended(updates)!;
   assert.equal(end.kind, "done", JSON.stringify(updates));
   assert.match(end.kind === "done" ? end.summary : "", /^On mains: [\d,]+ MB\/s\. On battery: [\d,]+ MB\/s, .+\. Power source checked by the computer before each run\./);
+  assert.ok(updates.some((update) => update.kind === "progress" && update.text === "PLAT-101 is Done: PC 1 saw it done (it switched to battery power). Carrying on."));
   assert.ok(updates.some((update) => update.kind === "progress" && update.text === "Checked: PC 1 is on battery now."));
 });
 

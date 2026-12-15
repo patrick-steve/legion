@@ -35,6 +35,13 @@ if (summary === "happy") {
   say("help Plug the v2.3 lamp into the test slot");
   const reply = (await lines.next()).value;
   say(`done carried on after "${reply}"`);
+} else if (summary === "help-seen") {
+  // A step the machine can sense: it sees it done, says so, then waits for the go-ahead.
+  say("help Press the lamp's button");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  say("helped the lamp reported its button was pressed");
+  const reply = (await lines.next()).value;
+  say(`done carried on after "${reply}"`);
 } else if (summary === "hang") {
   say("progress started");
   setInterval(() => {}, 1000);

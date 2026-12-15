@@ -15,9 +15,11 @@ import csv
 import hashlib
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -29,7 +31,7 @@ LAMP_VERSION_UUID = "6e1a0005-5d1c-4b8e-9a4f-1a2b3c4d5e6f"
 NANO_VID = "0x2341"
 NANO_PIDS = {"0x805a", "0x005a", "0x815a", "0x015a"}  # app and bootloader, Rev1 and Rev2
 PLACE_LAMP = "Put the Smart Lamp in the rig's slot, under the camera, and plug its USB cable into the rig's computer."
-PRESS_PAIR = "Press the Smart Lamp's pairing button once. It's the small button at the end of the lamp's board, next to the green connector. Then mark this task Done."
+PRESS_PAIR = "Press the Smart Lamp's pairing button once. It's the small button at the end of the lamp's board, next to the green connector. The rig sees the press and marks this task Done itself."
 
 
 def say(kind, text):
@@ -93,14 +95,63 @@ def lamp_port():
 ASKED = {"place_lamp": False}
 
 
+STDIN = None
+
+
+def stdin_lines():
+    """The Bridge's lines on stdin ("done" when a help request is Done), read by a thread so the rig can watch meanwhile."""
+    global STDIN
+    if STDIN is None:
+        STDIN = queue.Queue()
+
+        def feed():
+            for line in sys.stdin:
+                STDIN.put(line.strip())
+            STDIN.put(None)  # the Bridge stopped waiting
+        threading.Thread(target=feed, daemon=True).start()
+    return STDIN
+
+
 def wait_for_person(step):
     if step == PLACE_LAMP:
         ASKED["place_lamp"] = True
     say("help", step)
-    for line in sys.stdin:
-        if line.strip() == "done":
+    while True:
+        line = stdin_lines().get()
+        if line is None:
+            raise SystemExit(0)  # the Bridge stopped waiting
+        if line == "done":
             return
-    raise SystemExit(0)  # the Bridge stopped waiting
+
+
+async def wait_for_press(client, step):
+    """
+    Asks for the pairing button and watches the lamp meanwhile. When the lamp
+    reports the press, the rig says so ("helped"), Legion closes the task for
+    the person, and "done" comes on stdin as for a person's Done.
+    """
+    say("help", step)
+    watching = True
+    while True:
+        try:
+            line = stdin_lines().get_nowait()
+        except queue.Empty:
+            line = ""
+        if line is None:
+            raise SystemExit(0)
+        if line == "done":
+            return
+        if watching:
+            try:
+                read = asyncio.ensure_future(client.read_gatt_char(LAMP_STATE_UUID))
+                finished, _ = await asyncio.wait({read}, timeout=3.0)
+                state = read.result() if finished and read.exception() is None else b""
+                if len(state) >= 4 and state[3]:
+                    say("helped", "the Smart Lamp reported its pairing button was pressed")
+                    watching = False
+            except Exception:  # noqa: BLE001 (link dropped: the person's Done still works)
+                watching = False
+        await asyncio.sleep(0.5)
 
 
 def firmware_hash():
@@ -248,8 +299,8 @@ async def toggle_test(work, toggles, interval_s):
 async def pair(client):
     """The lamp takes toggles only once its pairing button is pressed: ask a person, then check."""
     for attempt in range(3):
-        wait_for_person(PRESS_PAIR if attempt == 0 else
-                        "The Smart Lamp says its pairing button still hasn't been pressed. " + PRESS_PAIR)
+        await wait_for_press(client, PRESS_PAIR if attempt == 0 else
+                             "The Smart Lamp says its pairing button still hasn't been pressed. " + PRESS_PAIR)
         if not client.is_connected:  # a long wait for a person can drop the link
             client = await connect()
         state = await client.read_gatt_char(LAMP_STATE_UUID)

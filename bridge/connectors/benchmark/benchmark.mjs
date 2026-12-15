@@ -80,11 +80,30 @@ async function main() {
   const coresNote = threads > cores ? ` (it has ${cores} cores, so threads share them)` : "";
   const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 
-  /** Puts one step on a person's board and waits until they mark it Done. */
-  const needHelp = async (step) => {
+  /**
+   * Puts one step on a person's board and waits until it is Done. With `watch`
+   * (returns what it saw, or null), the computer checks every 2 s meanwhile;
+   * when it sees the step done it says so ("helped"), Legion closes the task,
+   * and the go-ahead comes on stdin as for a person's Done.
+   */
+  const needHelp = async (step, watch) => {
     say("help", step);
-    const reply = await lines.next();
-    if (reply.done) throw new Error("The Bridge stopped waiting for the help request.");
+    const reply = lines.next();
+    if (watch) {
+      let timer;
+      const seen = new Promise((resolve) => {
+        const check = () => {
+          const text = watch();
+          if (text) resolve(text);
+          else timer = setTimeout(check, 2000);
+        };
+        timer = setTimeout(check, 2000);
+      });
+      const first = await Promise.race([reply.then(() => null), seen]);
+      clearTimeout(timer);
+      if (first) say("helped", first);
+    }
+    if ((await reply).done) throw new Error("The Bridge stopped waiting for the help request.");
   };
 
   try {
@@ -135,7 +154,9 @@ async function powerCompare({ unitLabel, seconds, threads, coresNote, workDir, n
         return "checked";
       }
       if (state === "unknown" && (attempt > 0 || target === "mains")) return "trusted";
-      await needHelp(attempt === 0 ? instruction : `It still reports ${state === "mains" ? "mains power" : "battery power"}. ${instruction}`);
+      // A computer that reports its power source closes the task itself when it changes.
+      const watch = state === "unknown" ? undefined : () => (powerSource() === target ? `it switched to ${target === "mains" ? "mains power" : "battery power"}` : null);
+      await needHelp(attempt === 0 ? instruction : `It still reports ${state === "mains" ? "mains power" : "battery power"}. ${instruction}`, watch);
     }
     return "not-done";
   };

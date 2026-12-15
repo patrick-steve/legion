@@ -82,6 +82,7 @@ It talks back with lines on standard output:
 | `@legion progress <text>` | Shown live in Jira |
 | `@legion ask <question>` | Asks the person who assigned it; the reply arrives as one line on standard input |
 | `@legion help <step>` | Puts one step on a person's Jira board; `done` arrives on standard input when they mark it Done |
+| `@legion helped <what it saw>` | The machine saw the step done itself (a button pressed, a cable unplugged): Legion moves the task to Done for the person, then `done` arrives as usual. A person's Done still works, so check afterwards as you would anyway |
 | `@legion attach <file>` | Attaches a result file to the work item |
 | `@legion done <summary>` | Finished |
 | `@legion failed <reason>` | The job couldn't be done; the machine is fine |

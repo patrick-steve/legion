@@ -21,6 +21,11 @@
 // (plug in, load a sample, unplug) sends `needs_help {step}`. Legion Cloud turns
 // it into a Jira task assigned to a person, which blocks the job's work item.
 // When that task is Done, Cloud sends `job-help-done` and the job carries on.
+//
+// Seen done (15 Dec 2026): a machine that can sense the step (a button pressed,
+// a cable unplugged) sends `help_seen {seen}` while the task is open. Cloud moves
+// the task to Done itself, credits the person it was assigned to, and sends
+// `job-help-done` as for a person's Done. A person's Done still works.
 
 import { type JobSpec, type JobValue, parseJobSpec } from "./connector.ts";
 
@@ -53,6 +58,8 @@ export type JobEvent =
   | { kind: "ask"; question: string }
   // The machine needs a person to do one physical step; it waits until it's Done.
   | { kind: "needs_help"; step: string }
+  // The machine saw its help step done ("the Smart Lamp reported its pairing button was pressed").
+  | { kind: "help_seen"; seen: string }
   | {
       kind: "artifact";
       name: string;
@@ -207,6 +214,8 @@ function isJobEvent(value: unknown): value is JobEvent {
       return isString(value.question);
     case "needs_help":
       return isString(value.step) && value.step.trim().length > 0 && value.step.length <= 500;
+    case "help_seen":
+      return isString(value.seen) && value.seen.trim().length > 0 && value.seen.length <= 300;
     case "artifact":
       return (
         isString(value.name) &&
