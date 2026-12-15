@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
+    inputs:
+      alert_test:
+        description: "Fail on purpose, to check the alert email reaches the owner"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -17,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
+      - name: Alert test
+        if: ${{ inputs.alert_test }}
+        run: |
+          echo "::error::Alert test: this run fails on purpose. If you got an email about it, Uptime alerts reach you."
+          exit 1
       - name: Check Legion Cloud
         run: |
           for attempt in 1 2 3; do

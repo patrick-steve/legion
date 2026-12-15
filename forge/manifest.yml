@@ -35,7 +35,7 @@ modules:
             streaming: true
     - key: simulation-server
       name: Simulation Server
-      icon: resource:icons;icons/noun-conveyor-belt-8405324.svg
+      icon: resource:icons;icons/simulation-server.svg
       description: A simulation server (e.g. OpenFOAM). Assign a work item to run a
         case; results are attached to the work item.
       productContexts:
@@ -281,8 +281,8 @@ modules:
       name: Assign work item to a machine
       function: assign-to-machine-fn
       actionVerb: UPDATE
-      description: Assigns a Jira work item to a machine class (Test Rig or Simulation
-        Server), which then runs it.
+      description: Assigns a Jira work item to a machine class (Test Rig, Simulation
+        Server or Computer), which then runs it.
       inputs:
         issueKey:
           title: Work item key
