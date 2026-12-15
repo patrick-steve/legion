@@ -4,9 +4,15 @@
 # Builds production node_modules locally (the 1 GB VM runs out of memory
 # building the @forge-ahead GitHub dependency), uploads code + deps, restarts.
 # Data (/var/lib/legion: legion.db, bridge.config.json) is never touched.
+# The server's SSH login comes from LEGION_DEPLOY_HOST (user@host) and
+# LEGION_DEPLOY_KEY (private key path), in the environment or Codegeist/.env.
 set -euo pipefail
-HOST="legion@legion-a1bce9.eastasia.cloudapp.azure.com"
-KEY="$HOME/.ssh/legion_azure"
+ENV_FILE="$(cd "$(dirname "$0")/../.." && pwd)/.env"
+read_env() { [ -f "$ENV_FILE" ] && grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2- | tr -d '\r"'"'"' ' || true; }
+HOST="${LEGION_DEPLOY_HOST:-$(read_env LEGION_DEPLOY_HOST)}"
+KEY="${LEGION_DEPLOY_KEY:-$(read_env LEGION_DEPLOY_KEY)}"
+KEY="${KEY/#\~/$HOME}"
+[ -n "$HOST" ] && [ -n "$KEY" ] || { echo "Set LEGION_DEPLOY_HOST and LEGION_DEPLOY_KEY (environment or $ENV_FILE)" >&2; exit 1; }
 APP="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE="$(mktemp -d)"
 trap 'rm -rf "$BUNDLE"' EXIT
