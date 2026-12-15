@@ -272,10 +272,11 @@ function App() {
     if (started || (starting && Date.now() - starting > 60000)) setStarting(undefined);
   }, [started, panel]);
 
-  // While a run is live, or one is about to start, keep the state fresh.
+  // Keep the state fresh: often while a run is live or about to start, and
+  // every 10 s otherwise, so an AI agent's proposal shows up without a reload.
   useEffect(() => {
     clearInterval(timer.current);
-    if (panel?.run?.live || starting) timer.current = setInterval(load, starting ? 2500 : 5000);
+    timer.current = setInterval(load, starting ? 2500 : panel?.run?.live ? 5000 : 10000);
     return () => clearInterval(timer.current);
   }, [panel?.run?.live, starting]);
 

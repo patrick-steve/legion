@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inflateSync } from "node:zlib";
+import { readFileSync } from "node:fs";
 import {
   SolverLog,
   courant,
@@ -166,4 +167,14 @@ test("the built-in openfoam connector loads, and says in one line what it will r
     refusalText(checkValues(job, { mesh: 1000 }, "CFD Server 1"), "CFD Server 1"),
     "Refused: 1,000 cells per side is over CFD Server 1's limit (5–200), set by its owner. Nothing ran. Only the owner can raise it.",
   );
+});
+
+test("a yes/no value can pick the words of a job's sentence (the Smart Lamp's flash)", () => {
+  const lamp = JSON.parse(readFileSync(new URL("../../examples/smart-lamp/rig/connector.json", import.meta.url), "utf8"));
+  const job = lamp.jobs[0];
+  assert.equal(
+    describeJob(job, checkValues(job, { toggles: 50, interval: 400, flash: true }).values),
+    "flash the Smart Lamp's firmware, ask a person to press its pairing button, then toggle it 50 times, 400 ms apart, checking each toggle with its camera",
+  );
+  assert.match(describeJob(job, checkValues(job, { flash: false }).values), /^keep the Smart Lamp's current firmware, ask a person/);
 });

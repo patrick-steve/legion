@@ -42,7 +42,8 @@ export type JobSpec = {
   /**
    * What the machine physically does, with {value} placeholders, starting with
    * a verb: "hash data for {seconds} s on {threads} {threads:thread|threads}"
-   * ({key:one|many} picks a word by whether the value is 1). Read
+   * ({key:one|many} picks a word by whether the value is 1, or yes for a
+   * yes/no value: "{flash:flash new firmware|keep the current firmware}"). Read
    * back before anything runs: "PC 1 will hash data (SHA-256) for 30 s on 8 threads."
    */
   summary?: string;
@@ -111,7 +112,7 @@ export function describeJob(spec: JobSpec, values: JobValues): string {
     const text = spec.summary.replace(/\{([A-Za-z][A-Za-z0-9_-]*)(?::([^|{}]*)\|([^|{}]*))?\}/g, (whole, key: string, one?: string, many?: string) => {
       if (!(key in values)) return whole;
       used.add(key);
-      if (one !== undefined) return values[key] === 1 ? one : (many ?? "");
+      if (one !== undefined) return values[key] === 1 || values[key] === true ? one : (many ?? "");
       return showValue(values[key]!);
     });
     // Every value someone approves must be in the sentence, even one the summary leaves out.
