@@ -253,7 +253,7 @@ function TrySample({ onDone }) {
         <SectionMessage appearance="success" title={`${result.issueKey} is running on the Practice Server`}>
           <Text>
             {result.sentence.replace(/\.*$/, ".")} <Link href={`${base}/browse/${result.issueKey}`}>Open {result.issueKey}</Link> to
-            watch it: Legion's panel is in the right-hand column.
+            watch it: expand Legion in the right-hand column.
           </Text>
         </SectionMessage>
       )}

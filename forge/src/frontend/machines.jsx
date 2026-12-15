@@ -5,7 +5,6 @@ import React, { useEffect, useState } from "react";
 import ForgeReconciler, {
   Button,
   DynamicTable,
-  Heading,
   Inline,
   Link,
   Lozenge,
@@ -76,16 +75,16 @@ function App() {
   const counts = Object.fromEntries(Object.keys(STATE).map((key) => [key, machines.filter((m) => m.state === key).length]));
   return (
     <Stack space="space.200">
-      <Inline spread="space-between" alignBlock="center">
-        <Heading as="h2">Legion machines</Heading>
+      {/* Jira shows the page title ("Legion machines") itself. */}
+      <Inline spread="space-between" alignBlock="center" space="space.200">
+        <Text>
+          Every machine your team can assign work to. Assign a work item to a machine type (Test Rig, Simulation Server, Computer) and
+          Legion picks a free one.
+        </Text>
         <Button onClick={load} isDisabled={loading}>
           {loading ? "Refreshing…" : "Refresh"}
         </Button>
       </Inline>
-      <Text>
-        Every machine your team can assign work to. Assign a work item to a machine type (Test Rig, Simulation Server, Computer) and
-        Legion picks a free one.
-      </Text>
       {machines.length === 0 ? (
         <SectionMessage appearance="information" title="No machines on this site yet">
           <Text>
@@ -119,7 +118,7 @@ function App() {
               return {
                 key: machine.unitId,
                 cells: [
-                  { key: "machine", content: machine.computer ? `${machine.label} · on ${machine.computer}` : machine.label },
+                  { key: "machine", content: machine.label },
                   { key: "type", content: machine.className },
                   {
                     key: "state",
