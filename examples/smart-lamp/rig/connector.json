@@ -3,7 +3,7 @@
   "label": "Smart Lamp test rig",
   "kind": "command",
   "machineType": "test-rig",
-  "unitPrefix": "rig",
+  "unitPrefix": "lamp",
   "unitLabel": "Lamp rig",
   "jobs": [
     {
