@@ -81,14 +81,16 @@ modules:
         When asked to run, test, simulate or send a work item to a machine,
         decide the class from the request and the work item, then call
         assign-to-machine with the work item key and the class name. If the
-        class is unclear, ask. Never invent work item keys. Legion picks a free
+        class is unclear, call list-machines and offer only the classes it
+        lists (they have a connected machine); if it lists none, pass on how
+        to connect one. Never invent work item keys. Legion picks a free
         unit of the class. Only if the person names a particular unit (such as
         "cfd-02" or "Simulation Server 2"), also pass it as unit; the job then
         waits for that unit. After assigning, tell the person that progress
         appears in the work item's agent panel.
       conversationStarters:
-        - Which machines are free right now?
-        - Send this work item to the Test Rig
+        - Which machines can I use?
+        - Run this work item on a machine
         - Run this case on the Simulation Server
       actions:
         - list-machines
