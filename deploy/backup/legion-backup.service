@@ -1,0 +1,7 @@
+[Unit]
+Description=Legion: daily copy of Legion Cloud's database
+
+[Service]
+Type=oneshot
+User=legion
+ExecStart=/usr/local/bin/legion-backup.sh

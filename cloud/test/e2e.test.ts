@@ -9,7 +9,7 @@ import type { JobEvent } from "../../protocol/protocol.ts";
 import type { Adapter, RunRequest } from "../../bridge/src/adapter.ts";
 import { type AdapterFactory, Bridge } from "../../bridge/src/bridge.ts";
 import { pairWithCode } from "../../bridge/src/pair.ts";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JiraClient } from "../src/jira.ts";
@@ -1282,6 +1282,12 @@ test("an admin adds a practice machine with one click: a real Simulation Server,
 
   const after = (await (await admin(fixture, "overview")).json()) as Overview;
   assert.equal(after.practice.enabled, true);
+  // Health: fine while it is connected; a monitor sees it once it has been gone past a minute's grace.
+  assert.equal((await fetch(`${fixture.baseUrl}/healthz`)).status, 204);
+  const online = (tenantId: string, unitId: string) => fixture.legion.hub.isOnline(tenantId, unitId);
+  assert.equal(fixture.legion.practice.offline(online), 0);
+  assert.equal(fixture.legion.practice.offline(() => false), 0, "a fresh practice Bridge gets a minute to connect");
+  assert.equal(fixture.legion.practice.offline(() => false, Date.now() + 61_000), 1);
   const servers = after.classes.find((entry) => entry.key === "simulation-server");
   assert.deepEqual(servers?.units.map((unit) => [unit.unitId, unit.state]), [["practice-01", "ready"]]);
 
@@ -1529,4 +1535,36 @@ test("a Jira admin removes a machine: not while it has a job; then no more work 
   const after = await send(fixture, { issueKey: "PLAT-31" });
   assert.equal(after.states.at(-1), "FAILED");
   assert.equal((await admin(fixture, "remove", { unitId: "rig-01" })).status, 404);
+});
+
+// --- Several judges at once (production check) ------------------------------------
+// Skipped in normal runs. On the VM: LEGION_LOAD_TEST=1 node --test --test-name-pattern="five sites" cloud/test/e2e.test.ts
+// Five sites' practice machines, real OpenFOAM, each asking for the largest run
+// Legion's limits allow, all at once. Reports how long each waited and ran, and
+// the lowest memory available on the machine while they did.
+test("five sites run the largest practice job at once (load check)", { skip: !process.env.LEGION_LOAD_TEST, timeout: 900_000 }, async (t) => {
+  const fixture = await setup(t, { units: [], connect: false });
+  const sites = [TENANT, "load-2", "load-3", "load-4", "load-5"];
+  for (const site of sites.slice(1)) fixture.legion.store.upsertTenant(site, { apiBaseUrl: API });
+  for (const site of sites) fixture.legion.practice.enable(site, "user-1");
+  await waitFor(() => sites.every((site) => fixture.legion.hub.isOnline(site, "practice-01")), 30_000);
+
+  const available = () => Number(/MemAvailable:\s+(\d+)/.exec(readFileSync("/proc/meminfo", "utf8"))?.[1] ?? 0) / 1024;
+  let lowest = available();
+  const sampler = setInterval(() => (lowest = Math.min(lowest, available())), 250);
+  const began = Date.now();
+  const runs = sites.map((site, index) => ({ site, ...runOn(fixture, site, `LOAD-${index + 1}`, { reynolds: 100, mesh: 40, endTime: 2, deltaT: 0.0005 }) }));
+  for (const run of runs) assert.equal((await run.started).ok, true);
+  await waitFor(() => runs.every((run) => ended(run.updates) !== undefined), 880_000);
+  clearInterval(sampler);
+  await fixture.legion.jobs.settled();
+
+  const report = runs.map((run) => ({
+    site: run.site,
+    outcome: ended(run.updates)?.kind,
+    waitedForTurn: run.updates.some((update) => update.kind === "progress" && /another site's run/.test(update.text)),
+  }));
+  console.log(JSON.stringify({ seconds: Math.round((Date.now() - began) / 1000), lowestAvailableMb: Math.round(lowest), runs: report }));
+  for (const run of report) assert.equal(run.outcome, "done", JSON.stringify(run));
+  assert.ok(report.filter((run) => run.waitedForTurn).length >= 1, "later sites were told they wait their turn");
 });

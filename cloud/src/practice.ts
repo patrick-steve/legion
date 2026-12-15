@@ -96,6 +96,8 @@ export class PracticeHost {
   private bridges = new Map<string, Bridge>();
   private cloudUrl: string | undefined;
   private turns = new Turns();
+  /** When each site's practice Bridge was last started: a fresh one gets a minute to connect. */
+  private startedAt = new Map<string, number>();
 
   constructor(options: { store: Store; log?: Logger; adapters?: Record<string, AdapterFactory> }) {
     this.store = options.store;
@@ -109,6 +111,17 @@ export class PracticeHost {
   start(cloudUrl: string): void {
     this.cloudUrl = cloudUrl;
     for (const tenantId of this.store.practiceTenants()) this.connect(tenantId);
+  }
+
+  /**
+   * How many sites' practice machines are enabled but not connected (after a
+   * minute's grace to connect). /healthz reports it, so an outside uptime monitor
+   * sees the judges' easiest path breaking, not only Legion Cloud going down.
+   */
+  offline(isOnline: (tenantId: string, unitId: string) => boolean, now = Date.now()): number {
+    return this.store
+      .practiceTenants()
+      .filter((tenantId) => !isOnline(tenantId, PRACTICE_UNIT.unitId) && now - (this.startedAt.get(tenantId) ?? 0) > 60_000).length;
   }
 
   isEnabled(tenantId: string): boolean {
@@ -148,6 +161,7 @@ export class PracticeHost {
       );
       bridge.start();
       this.bridges.set(tenantId, bridge);
+      this.startedAt.set(tenantId, Date.now());
       this.log.info({ tenantId }, "[practice] started");
     } catch (error) {
       this.log.warn({ tenantId, error: String(error) }, "[practice] could not start");

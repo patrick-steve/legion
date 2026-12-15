@@ -175,8 +175,12 @@ export function createServer(options: ServerOptions): Express {
   const app = express();
   // Caddy on the same host forwards the caller's address; trust only it.
   app.set("trust proxy", "loopback");
+  // 204 when healthy. 503 when a site's practice machine is enabled but not
+  // connected: a count only, never which site (this endpoint is public).
   app.get("/healthz", (_request, response) => {
-    response.status(204).end();
+    const offline = options.practice && options.isOnline ? options.practice.offline(options.isOnline) : 0;
+    if (offline > 0) response.status(503).type("text/plain").send(`${offline} practice machine(s) offline`);
+    else response.status(204).end();
   });
 
   // A Bridge swaps a pairing code for its own credential. Public (the Bridge has
