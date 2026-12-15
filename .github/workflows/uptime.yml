@@ -1,0 +1,29 @@
+# Is Legion Cloud up, with every enabled practice machine connected?
+# /healthz answers 204 when all is well and 503 when a practice machine is
+# offline. A failed run here makes GitHub email the repository owner.
+# Switched on when the repository is public (gh workflow enable Uptime); Actions
+# minutes are free there.
+name: Uptime
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  healthz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Legion Cloud
+        run: |
+          for attempt in 1 2 3; do
+            status=$(curl -s -o body.txt -w "%{http_code}" --max-time 20 https://legion-a1bce9.eastasia.cloudapp.azure.com/healthz || echo 000)
+            if [ "$status" = "204" ]; then echo "Legion Cloud is up."; exit 0; fi
+            echo "Attempt $attempt: HTTP $status $(cat body.txt 2>/dev/null)"
+            sleep 30
+          done
+          echo "::error::Legion Cloud is down or a practice machine is offline (HTTP $status)."
+          exit 1
