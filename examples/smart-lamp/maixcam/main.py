@@ -131,8 +131,19 @@ server = ThreadingHTTPServer(("0.0.0.0", 8080), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 frame = 0
+misses = 0
 while not app.need_exit():
-    img = cam.read()
+    # A missed frame is retried, not fatal: the rig asks /state every toggle.
+    try:
+        img = cam.read()
+    except RuntimeError as error:
+        misses += 1
+        print("camera read failed (%d in a row): %s" % (misses, error))
+        if misses >= 20:
+            raise
+        time.sleep(0.1)
+        continue
+    misses = 0
     frame += 1
     if find_led_request.is_set():
         roi = find_led(img)
@@ -146,7 +157,10 @@ while not app.need_exit():
     img.draw_rect(roi[0], roi[1], roi[2], roi[3], image.COLOR_GREEN if on else image.COLOR_RED, 2)
     img.draw_string(4, 4, "LED ON" if on else "LED OFF", image.COLOR_GREEN if on else image.COLOR_RED)
     streamer.write(img)
-    jpeg = img.to_format(image.Format.FMT_JPEG).to_bytes()
+    # The snapshot is encoded 5 times a second, not every frame: JPEG buffers
+    # come from the camera's small media memory.
+    jpeg = img.to_format(image.Format.FMT_JPEG).to_bytes() if frame % 6 == 0 else None
     with lock:
         latest.update(on=on, pixels=pixels, frame=frame, at=time.time())
-        latest_jpeg = jpeg
+        if jpeg is not None:
+            latest_jpeg = jpeg

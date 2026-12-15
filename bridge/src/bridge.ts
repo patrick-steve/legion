@@ -28,7 +28,7 @@ import { type Connector, connectorFor, expandCommand } from "./connector.ts";
 import { createShellAdapter } from "./shell.ts";
 import { createSimAdapter } from "./sim.ts";
 
-export const BRIDGE_VERSION = "0.2.0";
+export const BRIDGE_VERSION = "0.2.1"; // = package.json version (checked by a test)
 
 export type AdapterFactory = (options: Record<string, unknown>) => Adapter;
 /** Adapters by connector kind. "shell" is the old name of "command". */

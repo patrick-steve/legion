@@ -116,3 +116,10 @@ test("shell adapter: each job runs its own command from the connector", async ()
     reason: 'This machine has no command for the job "other".',
   });
 });
+
+test("the Bridge reports the version it was published as", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { BRIDGE_VERSION } = await import("../src/bridge.ts");
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(BRIDGE_VERSION, pkg.version);
+});
