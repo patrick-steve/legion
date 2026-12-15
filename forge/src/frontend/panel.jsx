@@ -272,11 +272,11 @@ function App() {
     if (started || (starting && Date.now() - starting > 60000)) setStarting(undefined);
   }, [started, panel]);
 
-  // Keep the state fresh: often while a run is live or about to start, and
-  // every 10 s otherwise, so an AI agent's proposal shows up without a reload.
+  // While a run is live, or one is about to start, keep the state fresh.
+  // (Refreshing while idle reloaded Jira's whole page, live 15 Dec: don't.)
   useEffect(() => {
     clearInterval(timer.current);
-    timer.current = setInterval(load, starting ? 2500 : panel?.run?.live ? 5000 : 10000);
+    if (panel?.run?.live || starting) timer.current = setInterval(load, starting ? 2500 : 5000);
     return () => clearInterval(timer.current);
   }, [panel?.run?.live, starting]);
 
