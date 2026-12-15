@@ -19,7 +19,8 @@ You need Node.js 22.4 or later ([nodejs.org](https://nodejs.org)), and Legion in
    ```
 
    It prints `Online: pc-01 as Computer. Assign Computer a work item in Jira.`
-3. In Jira, assign a work item to **Computer**. Keep the terminal open while it runs.
+3. A Jira admin approves the new machine on Legion's admin page (**PC 1 wants to join → Approve**). Until then it takes no work.
+4. In Jira, assign a work item to **Computer**. Keep the terminal open while it runs.
 
 The built-in `benchmark` connector offers two jobs:
 
@@ -46,7 +47,7 @@ A connector is a JSON file on this computer. It lists the jobs a machine can do,
 
 > Refused: Duration 600 s is over pc-01's limit (1–60 s), set by its owner. Nothing ran. Only the owner can raise it.
 
-Only someone with access to this computer can change those limits. Nothing sent from Legion or Jira can raise them.
+Only someone with access to this computer can change those limits. Nothing sent from Legion or Jira can raise them. A Jira admin can narrow them further for their site when approving the machine, never widen them.
 
 ## Write a connector for your own machine
 
