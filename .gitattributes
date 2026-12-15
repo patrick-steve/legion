@@ -2,5 +2,4 @@
 *.service text eol=lf
 *.timer text eol=lf
 *.mjs text eol=lf
-*.sh text eol=lf
 examples/smart-lamp/maixcam/S99lampeye text eol=lf
