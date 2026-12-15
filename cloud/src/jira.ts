@@ -150,7 +150,12 @@ export class JiraClient {
       return {
         moved: false,
         from,
-        reason: status === 403 || status === 401 ? "Legion isn't allowed to change its status" : `Jira didn't accept the change (${status || String(error).slice(0, 80)})`,
+        reason:
+          status === 403 || status === 401
+            ? "Legion isn't allowed to change its status"
+            : status === 400
+              ? "its workflow asks for something Legion doesn't fill in (a resolution or another required field), so a person moves it"
+              : `Jira didn't accept the change (${status || String(error).slice(0, 80)})`,
       };
     }
   }

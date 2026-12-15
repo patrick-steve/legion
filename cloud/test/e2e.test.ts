@@ -58,6 +58,7 @@ function fakeJira() {
     if (method === "POST" && path.endsWith("/transitions")) {
       const target = decodeURIComponent(path.split("/")[5] ?? "");
       if (lockedWorkflow.has(target)) return json({ errorMessages: ["You don't have permission to transition this issue."] }, 403);
+      if (target === "PLAT-9") return json({ errors: { resolution: "Resolution is required." } }, 400);
       const id = (JSON.parse(String(init?.body ?? "{}")) as { transition?: { id?: string } }).transition?.id;
       statuses[target] = id === "31" ? { name: "Done", category: "done" } : { name: "In Progress", category: "indeterminate" };
       return new Response(null, { status: 204 });
@@ -1705,4 +1706,13 @@ test("a workflow Legion may not change: the run still passes, and its record say
   const record = comments(fixture, "PLAT-1").find((body) => body.includes("run record")) ?? "";
   assert.match(record, /Left PLAT-1 where it was: Legion isn't allowed to change its status/);
   assert.match(record, /Outcome/);
+});
+
+test("a Done transition that needs a resolution doesn't block the run, and the record says a person moves it", async (t) => {
+  const fixture = await setup(t);
+  const result = await send(fixture, { issueKey: "PLAT-9" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  await fixture.legion.jobs.settled();
+  const record = comments(fixture, "PLAT-9").find((body) => body.includes("run record")) ?? "";
+  assert.match(record, /Left PLAT-9 where it was: its workflow asks for something Legion doesn't fill in/);
 });
