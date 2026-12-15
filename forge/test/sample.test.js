@@ -5,7 +5,7 @@ import { SAMPLE_JOB, SAMPLE_SUMMARY, sampleProjects, trySample } from "../src/sa
 const SIM = { accountId: "agent-sim", accountType: "app", displayName: "Simulation Server", active: true };
 
 /** Fake Jira (as the person) and Legion Cloud; the practice machine is ready after `readyAfter` overview reads. */
-function fakes({ practiceOn = false, readyAfter = 1, canCreate = true } = {}) {
+function fakes({ practiceOn = false, readyAfter = 1, canCreate = true, rovo = true } = {}) {
   const calls = [];
   let reads = 0;
   let on = practiceOn;
@@ -16,7 +16,7 @@ function fakes({ practiceOn = false, readyAfter = 1, canCreate = true } = {}) {
     if (method === "GET" && path.includes("/createmeta/"))
       return canCreate ? { status: 200, body: { issueTypes: [{ id: "1", name: "Sub-task", subtask: true }, { id: "2", name: "Task", subtask: false }] } } : { status: 403 };
     if (method === "POST" && path === "/rest/api/3/issue") return { status: 201, body: { key: "DEMO-1" } };
-    if (method === "GET" && path.startsWith("/rest/api/3/users/search")) return { status: 200, body: [SIM] };
+    if (method === "GET" && path.startsWith("/rest/api/3/users/search")) return { status: 200, body: rovo ? [SIM] : [{ accountId: "legion", accountType: "app", displayName: "Legion", active: true }] };
     if (method === "GET" && path.startsWith("/rest/api/3/issue/DEMO-1?")) return { status: 200, body: { fields: { assignee: null } } };
     if (method === "PUT") return { status: 204 };
     return { status: 404 };
@@ -74,4 +74,12 @@ test("Try a sample says so plainly when it can't go on, and leaves nothing half-
   assert.match(late.message, /isn't ready yet/);
   assert.ok(!slow.calls.some((c) => c.method === "POST"), "no work item created while the machine isn't ready");
   assert.match((await trySample("DEMO", { ...fakes({ canCreate: false }), wait: 1 })).message, /can't create work items in DEMO/);
+});
+
+test("Try a sample on a site without Rovo says why, before making anything", async () => {
+  const f = fakes({ rovo: false });
+  const result = await trySample("DEMO", { ...f, wait: 1 });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /no Simulation Server assignee on this site.*needs Rovo.*reinstall Legion/);
+  assert.ok(!f.calls.some((c) => c.method === "POST" || c.path === "/forge/admin/practice"), "no work item, no practice machine");
 });

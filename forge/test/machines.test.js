@@ -71,7 +71,7 @@ test("assignment refuses bad input and reports Jira refusals plainly", async () 
   const refused = fakeJira({ users: USERS, putStatus: 403 });
   assert.match((await assignToMachine({ issueKey: "PLAT-1", machine: "rig" }, { jira: refused.jira, cloud })).message, /refused/);
   const missing = fakeJira({ users: [] });
-  assert.match((await assignToMachine({ issueKey: "PLAT-1", machine: "rig" }, { jira: missing.jira, cloud })).message, /not set up/);
+  assert.match((await assignToMachine({ issueKey: "PLAT-1", machine: "rig" }, { jira: missing.jira, cloud })).message, /no Test Rig assignee on this site.*PLAT-1 was not assigned/);
 });
 
 test("the Dispatcher can ask for a specific unit; an unknown unit stops the assignment", async () => {

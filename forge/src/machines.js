@@ -53,6 +53,14 @@ export async function findAgentAccount(className, jira) {
   return matches[0];
 }
 
+/**
+ * No agent account for a machine type. Live finding (15 Dec 2026, a fresh free
+ * developer site): Jira only creates rovo:agentConnector accounts on sites with
+ * Rovo, and an app installed before Rovo was turned on needs reinstalling.
+ */
+export const noAgent = (name) =>
+  `Jira has no ${name} assignee on this site. Legion's machines join Jira as Rovo agents, so the site needs Rovo (Atlassian's demo sites and Teamwork Collection plans have it). If Rovo was turned on after Legion was installed, reinstall Legion.`;
+
 /** Same wording as Legion Cloud's (jobs.ts notConnected): Jira lists every machine type as an assignee. */
 export const HOW_TO_CONNECT =
   "To connect one, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and follows Connect a machine. To try Legion first, they can add the practice machine there with one click: a Simulation Server that Legion hosts.";
@@ -93,7 +101,7 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
     return { ok: false, message: `What the machine will do is: ${plan.message} That isn't what you were shown, so ${issueKey} was not assigned. Ask again to confirm it.` };
   const agent = await findAgentAccount(machineClass.name, jira);
   if (!agent)
-    return { ok: false, message: `The ${machineClass.name} agent is not set up on this site yet. Ask an admin to check the app installation.` };
+    return { ok: false, message: `${noAgent(machineClass.name)} ${issueKey} was not assigned.` };
 
   const current = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=assignee,summary`);
   if (current.status === 404) return { ok: false, message: `${issueKey} does not exist or you can't see it.` };

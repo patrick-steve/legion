@@ -8,7 +8,7 @@
 // automation rule, Rovo), the run uses it. Legion Cloud and the Bridge check
 // it against the owner's limits again before anything runs.
 
-import { MACHINE_CLASSES, findAgentAccount } from "./machines.js";
+import { MACHINE_CLASSES, findAgentAccount, noAgent } from "./machines.js";
 
 export const SAVED_JOB_PROPERTY = "legion-job";
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{0,49}-[1-9][0-9]{0,9}$/;
@@ -88,7 +88,7 @@ export async function assignMachine(issueKey, classKey, { jira }) {
   const machineClass = MACHINE_CLASSES.find((c) => c.key === classKey);
   if (!machineClass) return { ok: false, message: "Pick a machine type." };
   const agent = await findAgentAccount(machineClass.name, jira);
-  if (!agent) return { ok: false, message: `The ${machineClass.name} agent isn't set up on this site yet. Ask a Jira admin to check the Legion app.` };
+  if (!agent) return { ok: false, message: noAgent(machineClass.name) };
 
   const current = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=assignee`);
   if (current.status === 404) return { ok: false, message: `${issueKey} doesn't exist, or you can't see it.` };

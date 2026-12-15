@@ -3,6 +3,7 @@
 // cavity-flow job on it and assigns it to Simulation Server, all as the person.
 // A judge sees a real run without connecting anything.
 
+import { MACHINE_CLASSES, findAgentAccount, noAgent } from "./machines.js";
 import { createWorkItem } from "./mcp.js";
 import { assignMachine, saveJob } from "./panel.js";
 
@@ -25,6 +26,9 @@ export async function sampleProjects({ jira }) {
 
 export async function trySample(projectKey, { jira, cloud, accountId, wait = 1000, tries = 15 }) {
   if (!PROJECT_KEY.test(projectKey ?? "")) return { ok: false, message: "Pick a project for the sample work item." };
+  // 0. Jira must have the machine as an assignee (Rovo), or nothing can run: check before making anything.
+  const className = MACHINE_CLASSES.find((c) => c.key === SAMPLE_JOB.classKey)?.name ?? "Simulation Server";
+  if (!(await findAgentAccount(className, jira))) return { ok: false, message: noAgent(className) };
   // 1. The practice machine, if it isn't on the site yet; it connects within seconds.
   let overview = await cloud("/forge/admin/overview", {});
   if (!overview?.practice?.enabled) await cloud("/forge/admin/practice", { enabled: true });
