@@ -1,6 +1,6 @@
 {
   "name": "legion-bridge",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Make the machines next to this computer Jira assignees (Legion for Atlassian Jira).",
   "keywords": [
     "jira",
