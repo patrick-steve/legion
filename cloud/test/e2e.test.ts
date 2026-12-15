@@ -431,7 +431,7 @@ test("a pool spreads work across units of the same class", async (t) => {
     send(fixture, { classKey: "simulation-server", issueKey: "SIM-2" }),
   ]);
   const used = results.map((result) => result.texts.find((text) => text.startsWith("Running on")) ?? "").sort();
-  assert.deepEqual(used, ["Running on **CFD server 1** (cfd-01).", "Running on **CFD server 2** (cfd-02)."]);
+  assert.deepEqual(used, ["Running on CFD server 1 (cfd-01).", "Running on CFD server 2 (cfd-02)."]);
 });
 
 const twoServers = {
@@ -451,7 +451,7 @@ test("a work item that names a unit runs on that unit, and waits for it when it 
   ]);
   for (const result of results) {
     assert.equal(result.states.at(-1), "COMPLETED");
-    assert.ok(result.texts.includes("Running on **CFD server 2** (cfd-02)."), result.texts.join(" | "));
+    assert.ok(result.texts.includes("Running on CFD server 2 (cfd-02)."), result.texts.join(" | "));
   }
   assert.ok(results.some((result) => result.texts.some((text) => text.includes("CFD server 2 is busy"))), "one waited for cfd-02");
   await fixture.legion.jobs.settled();
@@ -467,7 +467,7 @@ test("a job waiting for one unit does not hold up jobs any unit can take", async
     send(fixture, { classKey: "simulation-server", issueKey: "SIM-5" }), // waits for cfd-02
     send(fixture, { classKey: "simulation-server", issueKey: "SIM-4" }), // any unit: cfd-01 is free
   ]);
-  assert.ok(pooled.texts.includes("Running on **CFD server 1** (cfd-01)."), pooled.texts.join(" | "));
+  assert.ok(pooled.texts.includes("Running on CFD server 1 (cfd-01)."), pooled.texts.join(" | "));
   assert.ok(!pooled.texts.some((text) => text.includes("queue")), "the pooled job was not queued");
 });
 
@@ -492,7 +492,7 @@ test("the Dispatcher can ask for a specific unit, and an unknown unit is refused
   assert.match(((await unknown.json()) as { error: string }).error, /no Simulation Server called "cfd-09".*CFD server 1 \(cfd-01\)/);
   assert.equal((await announce("simulation server 2")).status, 204);
   const result = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-4", user: "user-1" });
-  assert.ok(result.texts.includes("Running on **CFD server 2** (cfd-02)."), result.texts.join(" | "));
+  assert.ok(result.texts.includes("Running on CFD server 2 (cfd-02)."), result.texts.join(" | "));
 });
 
 test("with no machine connected the requester is told plainly", async (t) => {
@@ -944,7 +944,7 @@ test("a machine that needs a person puts a task on their board, waits, and carri
 
   const result = await running;
   assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
-  assert.ok(result.texts.some((text) => text.includes("**Needs help:** Plug the v2.3 lamp") && text.includes("Asked Pat in **PLAT-100**")), result.texts.join(" | "));
+  assert.ok(result.texts.some((text) => text.includes("Needs help: Plug the v2.3 lamp") && text.includes("Asked Pat in PLAT-100")), result.texts.join(" | "));
   assert.ok(result.texts.some((text) => text.includes("PLAT-100 is Done (Priya). Carrying on.")));
   assert.ok(result.texts.some((text) => text.includes('carried on after "done"')), "the tool got its go-ahead on stdin");
   await fixture.legion.jobs.settled();

@@ -164,7 +164,7 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
           );
           break;
         case "assigned":
-          say(TaskState.TASK_STATE_WORKING, `Running on **${update.unit.label}** (${update.unit.unitId}).`);
+          say(TaskState.TASK_STATE_WORKING, `Running on ${update.unit.label} (${update.unit.unitId}).`);
           break;
         case "progress":
           say(TaskState.TASK_STATE_WORKING, update.text);
@@ -188,19 +188,19 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
                 metadata: {},
               } as never),
             );
-          else say(TaskState.TASK_STATE_WORKING, `Attached **${update.name}** to the work item.`);
+          else say(TaskState.TASK_STATE_WORKING, `Attached ${update.name} to the work item.`);
           break;
         case "needs_help":
           say(
             TaskState.TASK_STATE_WORKING,
-            `**Needs help:** ${update.step}\n\n` +
+            `Needs help: ${update.step}\n\n` +
               (update.helpIssueKey
-                ? `${update.assigneeName ? `Asked ${update.assigneeName}` : "Asked a person"} in **${update.helpIssueKey}**, which blocks this work item. The machine carries on by itself when ${update.helpIssueKey} is Done.`
+                ? `${update.assigneeName ? `Asked ${update.assigneeName}` : "Asked a person"} in ${update.helpIssueKey}, which blocks this work item. The machine carries on by itself when ${update.helpIssueKey} is Done.`
                 : "The machine is waiting for a person to do this step."),
           );
           break;
         case "ask":
-          say(TaskState.TASK_STATE_INPUT_REQUIRED, `${update.question}\n\n_Reply here to answer the machine._`);
+          say(TaskState.TASK_STATE_INPUT_REQUIRED, `${update.question}\n\nReply here to answer the machine.`);
           return;
         case "done":
           say(TaskState.TASK_STATE_COMPLETED, `Done: ${update.summary}\n\nThe run record is on the work item.`);
@@ -208,14 +208,14 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
         case "fault":
           say(
             TaskState.TASK_STATE_FAILED,
-            `The machine reported a fault: **${update.reason}**. It is now out of service` +
-              (update.repairIssueKey ? `; repair ticket **${update.repairIssueKey}** was raised and blocks this work item.` : "."),
+            `The machine reported a fault: ${update.reason}. It is now out of service` +
+              (update.repairIssueKey ? `; repair ticket ${update.repairIssueKey} was raised and blocks this work item.` : "."),
           );
           return;
         case "failed":
           say(
             TaskState.TASK_STATE_FAILED,
-            `The run failed: **${update.reason}**${update.detail ? `
+            `The run failed: ${update.reason}${update.detail ? `
 
 ${update.detail}` : ""}
 
@@ -294,7 +294,7 @@ The machine is fine and stays in service. The run record is on the work item.`,
         if (active.waiting) {
           publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_INPUT_REQUIRED, taskId, contextId, `${active.question ?? "The machine needs input."}
 
-_Reply here to answer the machine._`));
+Reply here to answer the machine.`));
           return;
         }
         publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, `${className} is already running this work item.`));

@@ -28,6 +28,25 @@ export class JiraError extends Error {
   }
 }
 
+export type IssueTypeMeta = { id: string; name: string; untranslatedName?: string; subtask?: boolean; hierarchyLevel?: number };
+
+/**
+ * The work type for a help request or repair ticket: the preferred name, then
+ * Task, then any other standard-level type (Story, Bug...). Never an epic or
+ * anything above (hierarchyLevel > 0), never a subtask. Live finding (15 Dec
+ * 2026): the first non-subtask type in PLAT was Epic, and a help request came
+ * out as one.
+ */
+export function chooseIssueType(types: IssueTypeMeta[], preferredType: string): IssueTypeMeta | undefined {
+  const standard = types.filter((type) => !type.subtask && (type.hierarchyLevel ?? 0) === 0);
+  const named = (name: string) =>
+    standard.find((type) => [type.name, type.untranslatedName].some((n) => n?.toLowerCase() === name.toLowerCase()));
+  const type = named(preferredType) ?? named("Task") ?? standard[0];
+  if (!type || type !== named(preferredType))
+    console.log("[jira] work type", JSON.stringify({ wanted: preferredType, chose: type?.name ?? null, offered: types.map((t) => `${t.name}/${t.hierarchyLevel ?? "?"}`) }));
+  return type;
+}
+
 export class JiraClient {
   private base: string;
   /** A fixed token, or a source asked on every request (see tokens.ts). */
@@ -149,13 +168,8 @@ export class JiraClient {
     const types = (await this.request(
       "GET",
       `/rest/api/3/issue/createmeta/${encodeURIComponent(input.projectKey)}/issuetypes`,
-    )) as { issueTypes?: { id: string; name: string; subtask: boolean }[] };
-    const all = (types.issueTypes ?? []).filter((type) => !type.subtask);
-    const preferred = (input.preferredType ?? "Task").toLowerCase();
-    const type =
-      all.find((candidate) => candidate.name.toLowerCase() === preferred) ??
-      all.find((candidate) => candidate.name.toLowerCase() === "task") ??
-      all[0];
+    )) as { issueTypes?: IssueTypeMeta[] };
+    const type = chooseIssueType(types.issueTypes ?? [], input.preferredType ?? "Task");
     if (!type) throw new JiraError(`No issue type in ${input.projectKey}`, 400, types);
     const created = (await this.request("POST", "/rest/api/3/issue", {
       fields: {
