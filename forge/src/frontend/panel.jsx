@@ -21,6 +21,7 @@ import ForgeReconciler, {
   Text,
   Textfield,
   User,
+  useProductContext,
 } from "@forge/react";
 import { invoke } from "@forge/bridge";
 
@@ -192,7 +193,7 @@ function RunCard({ run, busy, onAnswer }) {
           <Text>{run.help.step}</Text>
           {run.help.issueKey && (
             <Text>
-              It's on <Link href={`/browse/${run.help.issueKey}`}>{run.help.issueKey}</Link>. The machine carries on when that is Done.
+              It's on <IssueLink issueKey={run.help.issueKey} />. The machine carries on when that is Done.
             </Text>
           )}
         </SectionMessage>
@@ -206,12 +207,22 @@ function RunCard({ run, busy, onAnswer }) {
         <SectionMessage appearance="warning" title={`${run.unit?.label ?? "The machine"} is out of service`}>
           <Text>
             It goes back into service after its self-check passes, once{" "}
-            <Link href={`/browse/${run.repairIssueKey}`}>{run.repairIssueKey}</Link> (the repair) is resolved.
+            <IssueLink issueKey={run.repairIssueKey} /> (the repair) is resolved.
           </Text>
         </SectionMessage>
       )}
     </Stack>
   );
+}
+
+/**
+ * A link to another work item. Absolute: a relative /browse/KEY inside the
+ * app's frame sends Jira's router to a blank page (live, PLAT-33548).
+ */
+function IssueLink({ issueKey }) {
+  const context = useProductContext();
+  const base = (context?.siteUrl ?? "").replace(/\/$/, "");
+  return <Link href={`${base}/browse/${issueKey}`}>{issueKey}</Link>;
 }
 
 function App() {
