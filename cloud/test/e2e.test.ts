@@ -1703,6 +1703,6 @@ test("a workflow Legion may not change: the run still passes, and its record say
   assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
   await fixture.legion.jobs.settled();
   const record = comments(fixture, "PLAT-1").find((body) => body.includes("run record")) ?? "";
-  assert.match(record, /Left PLAT-1 in To Do: Legion isn't allowed to change its status/);
+  assert.match(record, /Left PLAT-1 where it was: Legion isn't allowed to change its status/);
   assert.match(record, /Outcome/);
 });

@@ -880,7 +880,7 @@ export class JobManager {
     const result = await jira.moveToCategory(issueKey, category);
     if (result.moved) this.event(runId, "status", `Moved ${issueKey} to ${result.to}`);
     else if (result.reason !== "already there")
-      this.event(runId, "status", `Left ${issueKey}${result.from ? ` in ${result.from}` : ""}: ${result.reason}`);
+      this.event(runId, "status", `Left ${issueKey} where it was: ${result.reason}`);
   }
 
   private finishRun(runId: string, outcome: Run["outcome"], summary: string, jira?: JiraClient): void {

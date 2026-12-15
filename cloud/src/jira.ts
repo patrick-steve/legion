@@ -143,7 +143,8 @@ export class JiraClient {
       const chosen = matching.find((transition) => wanted.test(transition.to?.name ?? transition.name ?? "")) ?? matching[0];
       if (!chosen) return { moved: false, from, reason: `its workflow has no transition to ${category === "done" ? "a Done" : "an In Progress"} status from here` };
       await this.request("POST", path, { transition: { id: chosen.id } });
-      return { moved: true, to: chosen.to?.name ?? chosen.name ?? (category === "done" ? "Done" : "In Progress") };
+      // Jira names statuses in the app account's own language (live, 16 Dec 2026: Chinese), so name the category.
+      return { moved: true, to: category === "done" ? "Done" : "In Progress" };
     } catch (error) {
       const status = error instanceof JiraError ? error.status : 0;
       return {
