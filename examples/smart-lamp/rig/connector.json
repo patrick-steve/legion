@@ -9,8 +9,8 @@
     {
       "id": "toggle-test",
       "label": "Toggle test",
-      "description": "Toggles the Smart Lamp over Bluetooth and checks every toggle with the rig's camera. Optionally builds and flashes the lamp's firmware first. Attaches a camera snapshot and the toggle log.",
-      "summary": "toggle the Smart Lamp {toggles} times, {interval} ms apart, checking each toggle with its camera (flash the firmware first: {flash})",
+      "description": "Asks a person to press the Smart Lamp's pairing button and checks that it was pressed, then toggles the lamp over Bluetooth and checks every toggle with the rig's camera. Optionally builds and flashes the lamp's firmware first. Attaches a camera snapshot and the toggle log.",
+      "summary": "ask a person to press the Smart Lamp's pairing button, then toggle the lamp {toggles} times, {interval} ms apart, checking each toggle with its camera; flash the firmware first: {flash}",
       "values": {
         "toggles": { "type": "integer", "label": "Toggles", "min": 1, "max": 100, "default": 50, "help": "How many times to switch the lamp." },
         "interval": { "type": "integer", "label": "Interval", "unit": "ms", "min": 150, "max": 2000, "default": 400, "help": "Time between toggles. The lamp's spec is at least 150 ms." },

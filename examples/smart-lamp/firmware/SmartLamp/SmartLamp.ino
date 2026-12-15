@@ -8,16 +8,26 @@
 // board, so USB stays up and the rig can reflash it with no one touching it.
 // Restore the bug for a retake with: git checkout -- firmware/
 //
+// Pairing: the lamp takes toggles only after its pairing button (the push
+// button on the Tiny Machine Learning Shield) is pressed once since it started.
+// Until then it ignores them. The rig reads the paired flag and asks a person
+// to press the button.
+//
 // Rules for any change (the rig depends on them):
 // - gatt.h is frozen.
 // - Never disable interrupts, never crash, no watchdog: a crash takes USB down
 //   and the board then needs a person to double-press reset.
 
 #include <ArduinoBLE.h>
+#include "nrf_gpio.h"
 #include "gatt.h"
 
 #define FIRMWARE_VERSION "2.3"
 #define LOG_SIZE 12  // usage log entries the phone app collects
+// The shield's push button is on D13, which is also the orange LED: as the
+// shield's own library does, D13 is driven high with its input connected,
+// and a press pulls it low (the orange LED goes out while it's held).
+#define PAIR_BUTTON 13
 
 // The RGB LED is active-low. White (all three) so a Rev2 board's swapped
 // green and blue pins don't matter.
@@ -25,12 +35,13 @@ static const int LAMP_PINS[] = {LEDR, LEDG, LEDB};
 
 BLEService lampService(LAMP_SERVICE_UUID);
 BLEByteCharacteristic toggleChar(LAMP_TOGGLE_UUID, BLEWrite);
-BLECharacteristic stateChar(LAMP_STATE_UUID, BLERead | BLENotify, 3);
+BLECharacteristic stateChar(LAMP_STATE_UUID, BLERead | BLENotify, 4);
 BLEByteCharacteristic syncChar(LAMP_SYNC_UUID, BLEWrite);
 BLEStringCharacteristic versionChar(LAMP_VERSION_UUID, BLERead, 8);
 
 bool lampOn = false;
 uint16_t toggles = 0;
+bool paired = false;
 
 struct LogEntry {
   unsigned long at;
@@ -46,7 +57,7 @@ void setLamp(bool on) {
 }
 
 void publishState() {
-  uint8_t state[3] = {(uint8_t)(lampOn ? 1 : 0), (uint8_t)(toggles & 0xff), (uint8_t)(toggles >> 8)};
+  uint8_t state[4] = {(uint8_t)(lampOn ? 1 : 0), (uint8_t)(toggles & 0xff), (uint8_t)(toggles >> 8), (uint8_t)(paired ? 1 : 0)};
   stateChar.writeValue(state, sizeof(state));
 }
 
@@ -67,6 +78,7 @@ void recordToggle(bool on) {
 }
 
 void onToggle(BLEDevice, BLECharacteristic) {
+  if (!paired) return;  // not paired yet: ignored
   toggles++;
   recordToggle(!lampOn);
   setLamp(!lampOn);
@@ -89,6 +101,10 @@ void setup() {
   Serial.begin(115200);
   for (int pin : LAMP_PINS) pinMode(pin, OUTPUT);
   setLamp(false);
+  pinMode(PAIR_BUTTON, OUTPUT);
+  digitalWrite(PAIR_BUTTON, HIGH);
+  nrf_gpio_cfg(digitalPinToPinName(PAIR_BUTTON), NRF_GPIO_PIN_DIR_OUTPUT, NRF_GPIO_PIN_INPUT_CONNECT,
+               NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_S0S1, NRF_GPIO_PIN_NOSENSE);
 
   if (!BLE.begin()) {
     // No Bluetooth: blink red slowly, but keep USB alive for a reflash.
@@ -114,6 +130,21 @@ void setup() {
   BLE.advertise();
 }
 
+// A press held for 50 ms pairs the lamp (debounced).
+void checkPairButton() {
+  static bool wasDown = false;
+  static unsigned long downSince = 0;
+  bool down = nrf_gpio_pin_read(digitalPinToPinName(PAIR_BUTTON)) == 0;
+  if (down && !wasDown) downSince = millis();
+  wasDown = down;
+  if (down && !paired && millis() - downSince >= 50) {
+    paired = true;
+    publishState();
+    if (Serial) Serial.println("paired");
+  }
+}
+
 void loop() {
   BLE.poll();
+  checkPairButton();
 }

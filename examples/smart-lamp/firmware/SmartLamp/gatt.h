@@ -6,7 +6,8 @@
 #define LAMP_SERVICE_UUID "6e1a0001-5d1c-4b8e-9a4f-1a2b3c4d5e6f"
 // Write any byte: the lamp toggles.
 #define LAMP_TOGGLE_UUID "6e1a0002-5d1c-4b8e-9a4f-1a2b3c4d5e6f"
-// Read / notify, 3 bytes: [on (0/1), toggles low byte, toggles high byte].
+// Read / notify, 4 bytes: [on (0/1), toggles low byte, toggles high byte,
+// paired (0/1): the lamp's pairing button was pressed since it started].
 #define LAMP_STATE_UUID "6e1a0003-5d1c-4b8e-9a4f-1a2b3c4d5e6f"
 // Write any byte: the phone app has copied the usage log, so it can be cleared.
 #define LAMP_SYNC_UUID "6e1a0004-5d1c-4b8e-9a4f-1a2b3c4d5e6f"

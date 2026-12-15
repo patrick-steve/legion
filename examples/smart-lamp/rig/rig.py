@@ -12,6 +12,7 @@ next to this file. Run `python rig.py --self-check` to check the rig itself.
 
 import asyncio
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +29,7 @@ LAMP_VERSION_UUID = "6e1a0005-5d1c-4b8e-9a4f-1a2b3c4d5e6f"
 NANO_VID = "0x2341"
 NANO_PIDS = {"0x805a", "0x005a", "0x815a", "0x015a"}  # app and bootloader, Rev1 and Rev2
 PLACE_LAMP = "Put the Smart Lamp in the rig's slot, under the camera, and plug its USB cable into the rig's computer."
+PRESS_PAIR = "Press the Smart Lamp's pairing button once. It's the small button at the end of the lamp's board, next to the green connector. Then mark this task Done."
 
 
 def say(kind, text):
@@ -92,7 +94,8 @@ ASKED = {"place_lamp": False}
 
 
 def wait_for_person(step):
-    ASKED["place_lamp"] = True
+    if step == PLACE_LAMP:
+        ASKED["place_lamp"] = True
     say("help", step)
     for line in sys.stdin:
         if line.strip() == "done":
@@ -100,7 +103,29 @@ def wait_for_person(step):
     raise SystemExit(0)  # the Bridge stopped waiting
 
 
+def firmware_hash():
+    digest = hashlib.sha256()
+    for path in sorted(Path(CONFIG["firmware"]).rglob("*")):
+        if path.is_file():
+            digest.update(path.name.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def flash(work):
+    # The same source builds the same firmware: skip the build when nothing changed.
+    stamp = Path(CONFIG["build_path"]) / "legion-source.sha256"
+    source = firmware_hash()
+    built = any(Path(CONFIG["build_path"]).glob("*.bin"))
+    if built and stamp.exists() and stamp.read_text().strip() == source:
+        say("progress", "The lamp's firmware is unchanged since its last build")
+    else:
+        build_firmware(work)
+        stamp.write_text(source)
+    upload_firmware(work)
+
+
+def build_firmware(work):
     say("progress", "Building the lamp's firmware")
     started = time.monotonic()
     build = subprocess.run(
@@ -116,6 +141,8 @@ def flash(work):
         raise SystemExit(0)
     say("progress", f"Built in {time.monotonic() - started:.0f} s")
 
+
+def upload_firmware(work):
     port = lamp_port()
     if not port:
         wait_for_person(PLACE_LAMP)
@@ -175,6 +202,9 @@ async def toggle_test(work, toggles, interval_s):
     try:
         version = (await client.read_gatt_char(LAMP_VERSION_UUID)).decode(errors="replace").strip("\x00")
         state = await client.read_gatt_char(LAMP_STATE_UUID)
+        if len(state) >= 4 and not state[3]:
+            client = await pair(client)
+            state = await client.read_gatt_char(LAMP_STATE_UUID)
         lamp_on = bool(state[0])
         seen = camera_state()
         say("progress", f"Smart Lamp v{version} connected. Toggling it {toggles} times, every {interval_s * 1000:.0f} ms")
@@ -186,11 +216,11 @@ async def toggle_test(work, toggles, interval_s):
             expected = not lamp_on
             since = camera_state()["frame"]
             sent = time.time()
-            acked = True
-            try:
-                await asyncio.wait_for(client.write_gatt_char(LAMP_TOGGLE_UUID, b"\x01", response=True), timeout=2.0)
-            except Exception:  # noqa: BLE001 (timeout or link error both count as no answer)
-                acked = False
+            # asyncio.wait, not wait_for: on Windows a write to a frozen lamp
+            # can't be cancelled for ~30 s, so it is left behind, not awaited.
+            write = asyncio.ensure_future(client.write_gatt_char(LAMP_TOGGLE_UUID, b"\x01", response=True))
+            finished, _ = await asyncio.wait({write}, timeout=2.0)
+            acked = bool(finished) and write.exception() is None
             seen = led_after(expected, since, max(1.0, interval_s))
             ok = acked and seen["on"] == expected
             rows.append({"toggle": n, "sent_at": f"{sent:.3f}", "bluetooth_ack": acked, "led_expected": "on" if expected else "off",
@@ -199,6 +229,8 @@ async def toggle_test(work, toggles, interval_s):
                 time.sleep(2)  # a slow lamp gets a second look before it's called frozen
                 still = camera_state()
                 if still["on"] != expected:
+                    if (n - 1) % 5:
+                        say("progress", f"Toggle {n - 1} of {toggles}: all OK")
                     return finish(work, rows, n, toggles, version, frozen=True, acked=acked)
             lamp_on = expected
             if n % 5 == 0 or n == toggles:
@@ -206,10 +238,26 @@ async def toggle_test(work, toggles, interval_s):
             await asyncio.sleep(max(0.0, interval_s - (time.time() - sent)))
         return finish(work, rows, toggles, toggles, version, frozen=False, acked=True)
     finally:
+        # A frozen lamp can hold the disconnect for ~30 s too: give it 3.
         try:
-            await client.disconnect()
+            await asyncio.wait({asyncio.ensure_future(client.disconnect())}, timeout=3.0)
         except Exception:  # noqa: BLE001
             pass
+
+
+async def pair(client):
+    """The lamp takes toggles only once its pairing button is pressed: ask a person, then check."""
+    for attempt in range(3):
+        wait_for_person(PRESS_PAIR if attempt == 0 else
+                        "The Smart Lamp says its pairing button still hasn't been pressed. " + PRESS_PAIR)
+        if not client.is_connected:  # a long wait for a person can drop the link
+            client = await connect()
+        state = await client.read_gatt_char(LAMP_STATE_UUID)
+        if state[3]:
+            say("progress", "Checked: the Smart Lamp's pairing button was pressed.")
+            return client
+    say("failed", "The Smart Lamp's pairing button wasn't pressed after 3 requests, so nothing was toggled.")
+    raise SystemExit(0)
 
 
 def finish(work, rows, n, toggles, version, frozen, acked):
@@ -231,6 +279,10 @@ def finish(work, rows, n, toggles, version, frozen, acked):
                       f"{n - 1} toggles passed. Camera snapshot and toggle log attached.")
     else:
         say("done", f"Smart Lamp v{version}: {toggles} of {toggles} toggles OK, each confirmed by the camera. Snapshot and toggle log attached.")
+    # The result is reported and its proof attached: exit now. Windows can hold
+    # a frozen lamp's Bluetooth link (and the whole event loop) for ~30 s.
+    sys.stdout.flush()
+    os._exit(0)
 
 
 def self_check():
@@ -261,8 +313,15 @@ def main():
         return 0
     if values.get("flash", True):
         flash(work)
-    asyncio.run(toggle_test(work, int(values.get("toggles", 50)), int(values.get("interval", 400)) / 1000))
-    return 0
+    # Not asyncio.run: on exit it waits for every task, including a write left
+    # behind on a frozen lamp.
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(toggle_test(work, int(values.get("toggles", 50)), int(values.get("interval", 400)) / 1000))
+    except SystemExit:
+        pass
+    sys.stdout.flush()
+    os._exit(0)  # don't wait for a write left behind on a frozen lamp
 
 
 if __name__ == "__main__":
