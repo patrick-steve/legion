@@ -256,14 +256,20 @@ test("a ticket assigned to a machine class runs on a unit and gets a run record"
   await waitFor(() => (fixture.jira.properties["PLAT-1|legion-run"] as { runs: number }).runs === 2);
 });
 
-test("the machine asks a question in Jira and resumes with the reply", async (t) => {
+test("the machine asks a question in Jira and resumes with the reply; the agent session stays working until it ends", async (t) => {
   const fixture = await setup(t);
-  const first = await send(fixture, { issueKey: "PLAT-2" });
-  assert.equal(first.states.at(-1), "INPUT_REQUIRED", first.texts.join(" | "));
-  assert.ok(first.texts.some((text) => text.includes("Which setting")));
-  const second = await send(fixture, { text: "B", taskId: first.taskId, contextId: first.contextId });
-  assert.equal(second.states.at(-1), "COMPLETED", second.texts.join(" | "));
-  assert.ok(second.texts.some((text) => text.includes("setting B")));
+  const session = send(fixture, { issueKey: "PLAT-2" });
+  await waitFor(() => fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2")?.waiting === true);
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-2", actorAccountId: "user-1", actorName: "Pat", text: "B" }), { result: "answered" });
+  const first = await session;
+  // Jira stops reading a task once it is input-required, so a question keeps it working (live, PLAT-33545).
+  assert.ok(!first.states.includes("INPUT_REQUIRED"), first.states.join(" "));
+  assert.equal(first.states.at(-1), "COMPLETED", first.texts.join(" | "));
+  assert.ok(
+    first.texts.some((text) => text.startsWith("The machine is asking: Which setting") && text.includes("Answer it in Legion's panel on this work item.")),
+    first.texts.join(" | "),
+  );
+  assert.ok(first.texts.some((text) => text.includes("setting B")));
   await fixture.legion.jobs.settled();
   const [record] = comments(fixture, "PLAT-2");
   assert.match(record ?? "", /Answer: B/);
@@ -393,9 +399,9 @@ test("a long run writes its record with the newest app token, not the one it sta
       },
     }),
   });
-  await response.text();
-  const active = fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2");
-  assert.ok(active?.waiting, "the machine is waiting for an answer");
+  const stream = response.text(); // stays open while the machine waits: the task is still working
+  await waitFor(() => fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2")?.waiting === true);
+  const active = fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-2")!;
   // ...hours pass; the hourly trigger brings a fresh token...
   const refresh = await fetch(`${fixture.baseUrl}/forge/refresh`, { method: "POST", headers: { "x-test-system-token": fresh } });
   assert.equal(refresh.status, 200);
@@ -408,6 +414,7 @@ test("a long run writes its record with the newest app token, not the one it sta
   assert.equal(record?.token, fresh);
   const attachment = fixture.jira.calls.find((call) => call.method === "POST" && call.path === "/rest/api/3/issue/PLAT-2/attachments");
   assert.equal(attachment?.token, fresh, "result files are attached with the newest token too");
+  assert.match(await stream, /TASK_STATE_COMPLETED/);
 });
 
 test("when every unit is busy the request waits in the queue, then runs", async (t) => {
@@ -641,8 +648,8 @@ test("an agent suggests an answer to the machine's question; the machine gets it
     { ok: false, reason: "not-waiting" },
     "nothing to answer yet",
   );
-  const first = await send(fixture, { issueKey: "PLAT-62" });
-  assert.equal(first.states.at(-1), "INPUT_REQUIRED");
+  const session = send(fixture, { issueKey: "PLAT-62" });
+  await waitFor(() => fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-62")?.waiting === true);
 
   const suggested = await post(fixture, "/forge/suggest-answer", {
     issueKey: "PLAT-62",
@@ -663,6 +670,7 @@ test("an agent suggests an answer to the machine's question; the machine gets it
     result: "answered",
   });
   await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-62", "1970")[0]?.outcome === "completed");
+  assert.equal((await session).states.at(-1), "COMPLETED", "the agent session ends with the run");
   await fixture.legion.jobs.settled();
   const [record] = comments(fixture, "PLAT-62");
   assert.match(record ?? "", /Suggested by Claude Code via MCP \(AI agent\), acting for Pat: B\. Reason: B is the thorough setting/);
@@ -671,13 +679,14 @@ test("an agent suggests an answer to the machine's question; the machine gets it
 
 test("a person answers in Legion's panel on any run, in their own words", async (t) => {
   const fixture = await setup(t);
-  const first = await send(fixture, { issueKey: "PLAT-63" });
-  assert.equal(first.states.at(-1), "INPUT_REQUIRED");
+  const session = send(fixture, { issueKey: "PLAT-63" });
+  await waitFor(() => fixture.legion.jobs.activeRunForIssue(TENANT, "PLAT-63")?.waiting === true);
   assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", approveSuggestion: true }), {
     result: "no-suggestion",
   });
   assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", actorName: "Sam", text: "A" }), { result: "answered" });
   await waitFor(() => fixture.legion.store.runsForIssueSince(TENANT, "PLAT-63", "1970")[0]?.outcome === "completed");
+  assert.equal((await session).states.at(-1), "COMPLETED", "the agent session ends with the run");
   await fixture.legion.jobs.settled();
   assert.match(comments(fixture, "PLAT-63")[0] ?? "", /Answer: A \(from Sam\)/);
   assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "PLAT-63", actorAccountId: "user-2", text: "A" }), { result: "not-waiting" });
@@ -867,16 +876,20 @@ test("Legion Cloud refuses an over-limit request on the ticket before it is ever
 
 test("a missing required value becomes a question in Jira, and the answer is held to the limits", async (t) => {
   const fixture = await cavitySetup(t);
-  const first = await send(fixture, { classKey: "simulation-server", issueKey: "SIM-11" });
-  assert.equal(first.states.at(-1), "INPUT_REQUIRED", first.texts.join(" | "));
-  assert.ok(first.texts.some((text) => text.includes("Reynolds number: what should I use? (1–2,000)")), first.texts.join(" | "));
+  const session = send(fixture, { classKey: "simulation-server", issueKey: "SIM-11" });
+  const question = () => fixture.legion.jobs.activeRunForIssue(TENANT, "SIM-11");
+  await waitFor(() => question()?.waiting === true);
+  assert.match(question()?.question ?? "", /Reynolds number: what should I use\? \(1–2,000\)/);
 
-  const tooHigh = await send(fixture, { classKey: "simulation-server", text: "5000", taskId: first.taskId, contextId: first.contextId });
-  assert.equal(tooHigh.states.at(-1), "INPUT_REQUIRED", tooHigh.texts.join(" | "));
-  assert.ok(tooHigh.texts.some((text) => text.includes("Reynolds number 5,000 is over CFD server 1's limit (1–2,000).")), tooHigh.texts.join(" | "));
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "SIM-11", actorAccountId: "user-1", text: "5000" }), { result: "answered" });
+  await waitFor(() => question()?.waiting === true && /over CFD server 1's limit/.test(question()?.question ?? ""));
+  assert.match(question()?.question ?? "", /Reynolds number 5,000 is over CFD server 1's limit \(1–2,000\)\./);
 
-  const fine = await send(fixture, { classKey: "simulation-server", text: "Re 400", taskId: first.taskId, contextId: first.contextId });
+  assert.deepEqual(await post(fixture, "/forge/answer", { issueKey: "SIM-11", actorAccountId: "user-1", text: "Re 400" }), { result: "answered" });
+  const fine = await session;
+  assert.ok(!fine.states.includes("INPUT_REQUIRED"), fine.states.join(" "));
   assert.equal(fine.states.at(-1), "COMPLETED", fine.texts.join(" | "));
+  assert.ok(fine.texts.some((text) => text.includes("Reynolds number 5,000 is over CFD server 1's limit (1–2,000).")), fine.texts.join(" | "));
   assert.deepEqual(fixture.machine.runs[0]?.values, { mesh: 20, deltaT: 0.005, reynolds: 400 });
 });
 

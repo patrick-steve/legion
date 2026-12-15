@@ -149,7 +149,10 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
   const publishStatus = (bus: Bus, taskId: string, contextId: string, value: TaskStatus) =>
     bus.publish(AgentEvent.statusUpdate({ taskId, contextId, status: value, metadata: {} } as never));
 
-  /** Publishes job updates until the task pauses (input needed) or ends. */
+  /** A machine's question, as the agent session shows it while the run waits. */
+  const asking = (question: string) => `The machine is asking: ${question}\n\nAnswer it in Legion's panel on this work item.`;
+
+  /** Publishes job updates until the task ends (a question keeps it working). */
   const stream = async (queue: UpdateQueue, bus: Bus, taskId: string, contextId: string) => {
     for (;;) {
       const update = await queue.next();
@@ -200,8 +203,12 @@ export function createMachineExecutor(options: ExecutorOptions): AgentExecutor {
           );
           break;
         case "ask":
-          say(TaskState.TASK_STATE_INPUT_REQUIRED, `${update.question}\n\nReply here to answer the machine.`);
-          return;
+          // The task stays "working": Jira stops reading a task once it is
+          // input-required, so an answer given in Legion's panel
+          // would leave the agent session at "Needs input" (live, PLAT-33545).
+          // While working, Jira re-reads it about once a minute and sees it end.
+          say(TaskState.TASK_STATE_WORKING, asking(update.question));
+          break;
         case "done":
           say(TaskState.TASK_STATE_COMPLETED, `Done: ${update.summary}\n\nThe run record is on the work item.`);
           return;
@@ -291,13 +298,8 @@ The machine is fine and stays in service. The run record is on the work item.`,
       if (active) {
         const queue = new UpdateQueue();
         jobs.rebind(active.runId, queue.push, { taskId });
-        if (active.waiting) {
-          publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_INPUT_REQUIRED, taskId, contextId, `${active.question ?? "The machine needs input."}
-
-Reply here to answer the machine.`));
-          return;
-        }
-        publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, `${className} is already running this work item.`));
+        const first = active.waiting ? asking(active.question ?? "The machine needs input.") : `${className} is already running this work item.`;
+        publishFirst(bus, task, taskId, contextId, status(TaskState.TASK_STATE_WORKING, taskId, contextId, first));
         await stream(queue, bus, taskId, contextId);
         return;
       }
