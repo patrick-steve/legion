@@ -296,6 +296,15 @@ export class JobManager {
     return undefined;
   }
 
+  /** The live run each unit holds, for the machines page: its work item, and the help request it waits on. */
+  liveRunsByUnit(tenantId: string): Map<string, { runId: string; issueKey: string; waiting: boolean; helpIssueKey: string | null }> {
+    const live = new Map<string, { runId: string; issueKey: string; waiting: boolean; helpIssueKey: string | null }>();
+    for (const job of this.jobs.values())
+      if (job.tenantId === tenantId && job.unitId)
+        live.set(job.unitId, { runId: job.runId, issueKey: job.request.issueKey, waiting: job.waiting, helpIssueKey: job.help?.issueKey ?? null });
+    return live;
+  }
+
   /**
    * A comment on the work item answers the machine's question, for runs Legion
    * started itself (Jira's agent panel isn't there for those).
@@ -701,12 +710,15 @@ export class JobManager {
     let closed = false;
     if (key && job.jira) {
       const jira = job.jira;
-      const name = help.assignee ? ((await jira.displayName(help.assignee)) ?? null) : null;
+      // Credit whoever the task is assigned to now: someone may have taken it over since Legion assigned it.
+      const now = await jira.getIssue(key).then((issue) => issue.assigneeId, () => undefined);
+      const doer = now === undefined ? (help.assignee ?? null) : now;
+      const name = doer ? ((await jira.displayName(doer)) ?? null) : null;
       try {
         await jira.transitionToDone(key);
         closed = true;
         await jira.addComment(key, note(`${label} saw this done: ${help.seen} at ${at} UTC. ${PRODUCT_NAME} closed this task${name ? ` for ${name}` : ""}.`));
-        if (help.assignee) this.store.problemFixed(job.tenantId, key, help.assignee);
+        if (doer) this.store.problemFixed(job.tenantId, key, doer);
       } catch (error) {
         this.log.warn({ error: String(error) }, "[jobs] could not close the help request");
         this.event(job.runId, "progress", `${label} saw ${key} done, but ${PRODUCT_NAME} couldn't move it to Done in Jira. Carrying on; close it by hand.`);

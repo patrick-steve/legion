@@ -349,6 +349,16 @@ modules:
       render: native
       resolver:
         function: admin-resolver-fn
+  # Every machine on the site, for everyone (Jira's Apps menu): state, the work
+  # item it holds, who asked, who approved it.
+  jira:globalPage:
+    - key: legion-machines
+      title: Legion machines
+      icon: resource:icons;icons/agent-robot.svg
+      resource: machines
+      render: native
+      resolver:
+        function: machines-resolver-fn
   # Legion on every work item, in the right-hand column (shown without a
   # click): the job form, then the run card.
   jira:issueContext:
@@ -413,6 +423,8 @@ modules:
       handler: index.adminResolver
     - key: panel-resolver-fn
       handler: index.panelResolver
+    - key: machines-resolver-fn
+      handler: index.machinesResolver
     - key: mcp-list-machines-fn
       handler: index.listMachinesTool_
     - key: mcp-run-on-machine-fn
@@ -478,6 +490,8 @@ resources:
     path: src/frontend/admin.jsx
   - key: panel
     path: src/frontend/panel.jsx
+  - key: machines
+    path: src/frontend/machines.jsx
 permissions:
   scopes:
     - read:jira-work

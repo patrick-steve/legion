@@ -2,6 +2,7 @@
 // - POST /a2a/:classKey   Jira's A2A JSON-RPC for one machine class (FIT-verified)
 // - POST /forge/agent-assignment  the Forge app announces "an AI agent is assigning
 //   <issue> on behalf of <approver>" just before it sets the assignee (FIT-verified)
+// - POST /forge/board            the Legion machines page: every machine, its state, the work it holds
 // - POST /forge/self-check        run a unit's self-check (FIT-verified)
 // - POST /forge/help-done         a machine's help request was closed in Jira (FIT-verified)
 // - POST /forge/panel             what Legion's panel on a work item shows (FIT-verified)
@@ -363,6 +364,52 @@ export function createServer(options: ServerOptions): Express {
         };
       }),
     });
+  });
+
+  // The Legion machines page (any signed-in person): one row per machine.
+  // States are the four people use: free, running, needs help, out of service (offline counts).
+  app.post("/forge/board", auth, express.json(), (request, response) => {
+    const tenantId = forgeCredentials(request).tenantId;
+    if (!tenantId) {
+      response.status(400).json({ error: "tenant required" });
+      return;
+    }
+    const live = jobs.liveRunsByUnit(tenantId);
+    const machines = Object.entries(MACHINE_CLASSES).flatMap(([classKey, className]) =>
+      store.units(tenantId, classKey).map((unit) => {
+        const online = options.isOnline?.(tenantId, unit.unitId) !== false;
+        const held = live.get(unit.unitId);
+        const run = held ? store.run(held.runId) : undefined;
+        const state = !online || unit.state === "out-of-service"
+          ? "out-of-service"
+          : held?.helpIssueKey || held?.waiting
+            ? "needs-help"
+            : held || unit.state === "busy"
+              ? "running"
+              : "free";
+        return {
+          unitId: unit.unitId,
+          label: unit.label,
+          classKey,
+          className,
+          state,
+          reason: !online ? "Its computer is offline." : unit.state === "out-of-service" ? unit.reason : null,
+          issueKey: held?.issueKey ?? null,
+          helpIssueKey: held?.helpIssueKey ?? null,
+          askedBy: run
+            ? run.requesterKind
+              ? { name: run.requesterName ?? (run.requesterKind === "automation" ? "An automation rule" : "An app") }
+              : run.requestedBy
+                ? { accountId: run.requestedBy, viaAgent: run.viaAgent ?? null }
+                : null
+            : null,
+          // Who answers for the machine on this site: the admin who approved it (Legion, for its practice machine).
+          owner: unit.approvedBy === "connected before approval existed" ? null : unit.approvedBy && accountIdPattern.test(unit.approvedBy) ? { accountId: unit.approvedBy } : unit.approvedBy ? { name: unit.approvedBy } : null,
+          computer: store.unitComputer(tenantId, unit.unitId),
+        };
+      }),
+    );
+    response.json({ machines });
   });
 
   app.post("/forge/self-check", auth, express.json(), async (request, response) => {

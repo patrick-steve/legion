@@ -26,6 +26,9 @@ function fakeJira() {
   const calls: JiraCall[] = [];
   /** Jobs saved by Legion's panel, by work item (the "legion-job" issue property). */
   const savedJobs: Record<string, unknown> = {};
+  // Who each work item is assigned to; `reassigned` is a person taking a task over in Jira.
+  const assignees: Record<string, string> = {};
+  const reassigned: Record<string, string> = {};
   const properties: Record<string, unknown> = {};
   let nextIssue = 100;
   const json = (value: unknown, status = 200) =>
@@ -74,7 +77,7 @@ function fakeJira() {
           summary: summaries[key] ?? `Run test for ${key}`,
           description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Use the standard profile." }] }] },
           project: { key: "PLAT" },
-          assignee: { accountId: "agent-test-rig" },
+          assignee: { accountId: reassigned[key] ?? assignees[key] ?? "agent-test-rig" },
         },
         ...(path.includes("properties=legion-job") && savedJobs[key] ? { properties: { "legion-job": savedJobs[key] } } : {}),
       });
@@ -85,7 +88,12 @@ function fakeJira() {
       return names[id] ? json({ accountId: id, displayName: names[id] }) : json({ error: "no user" }, 404);
     }
     if (method === "POST" && path.endsWith("/comment")) return json({ id: String(calls.length) }, 201);
-    if (method === "PUT" && path.endsWith("/assignee")) return new Response(null, { status: 204 });
+    if (method === "PUT" && path.endsWith("/assignee")) {
+      const target = /\/issue\/([^/]+)\/assignee$/.exec(path)?.[1];
+      const accountId = (JSON.parse(String(init?.body ?? "{}")) as { accountId?: string }).accountId;
+      if (target && accountId) assignees[target] = accountId;
+      return new Response(null, { status: 204 });
+    }
     if (method === "POST" && path.endsWith("/attachments")) return json([{ id: String(calls.length) }]);
     if (method === "GET" && path.includes("/createmeta/"))
       return json({ issueTypes: [{ id: "1", name: "Sub-task", subtask: true }, { id: "2", name: "Task", subtask: false }] });
@@ -95,7 +103,7 @@ function fakeJira() {
       return json({ permissions: { ADMINISTER: { havePermission: true } } });
     return json({ error: "unexpected" }, 404);
   }) as typeof fetch;
-  return { calls, fetchImpl, savedJobs, properties };
+  return { calls, fetchImpl, savedJobs, properties, reassigned };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -1621,4 +1629,35 @@ test("the privacy policy and terms are served as pages, for the install link and
   assert.match(privacy.headers.get("content-type") ?? "", /text\/html/);
   assert.match(await privacy.text(), /<title>Legion: privacy policy<\/title>[\s\S]*Legion privacy policy/);
   assert.match(await (await fetch(`${fixture.baseUrl}/terms`)).text(), /<title>Legion: terms of use<\/title>/);
+});
+
+test("the machines page shows each machine's state, the work it holds, who asked and who approved it", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  const board = async () => (await post(fixture, "/forge/board", {})).machines as any[];
+  const idle = (await board()).find((m) => m.unitId === "rig-01");
+  assert.equal(idle.state, "free");
+  assert.equal(idle.issueKey, null);
+  assert.equal(idle.className, "Test Rig");
+
+  const running = send(fixture, { issueKey: "PLAT-31" });
+  await waitFor(() => fixture.jira.calls.some((call) => call.path === "/rest/api/3/issueLink"));
+  const waiting = (await board()).find((m) => m.unitId === "rig-01");
+  assert.equal(waiting.state, "needs-help");
+  assert.equal(waiting.issueKey, "PLAT-31");
+  assert.equal(waiting.helpIssueKey, "PLAT-100");
+  assert.deepEqual(waiting.askedBy, { accountId: "user-1", viaAgent: null });
+
+  await helpDone(fixture, { issueKey: "PLAT-100", actorAccountId: "user-1" });
+  await running;
+  await fixture.legion.jobs.settled();
+  assert.equal((await board()).find((m) => m.unitId === "rig-01").state, "free", "free again once the run ends");
+});
+
+test("a task someone took over is credited to them when the machine closes it", async (t) => {
+  const fixture = await setup(t, { units: [helpUnit] });
+  fixture.jira.reassigned["PLAT-100"] = "user-2"; // Priya took the help request over from Pat
+  const result = await send(fixture, { issueKey: "PLAT-34" });
+  assert.equal(result.states.at(-1), "COMPLETED", result.texts.join(" | "));
+  assert.match(comments(fixture, "PLAT-100")[0] ?? "", /Legion closed this task for Priya\./);
+  assert.equal(fixture.legion.store.fixedBefore(TENANT, "rig-01", "test-rig", "help", "Press the lamp's button")?.fixedBy, "user-2");
 });

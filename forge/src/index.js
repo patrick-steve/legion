@@ -160,6 +160,11 @@ resolver.define("trySample", ({ payload, context }) =>
 );
 export const adminResolver = resolver.getDefinitions();
 
+// --- the Legion machines page (everyone) ------------------------------------------
+const machinesPage = new Resolver();
+machinesPage.define("board", () => cloud("/forge/board", {}));
+export const machinesResolver = machinesPage.getDefinitions();
+
 // --- Legion's panel on a work item ---------------------------------------------
 // The work item comes from Jira's context, never from the page, and every Jira
 // call runs as the person, so the panel can do only what they can already do.
