@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DISPATCHER_NAME, assignToMachine, findAgentAccount, listMachines, machineClassFrom } from "../src/machines.js";
+import { DISPATCHER_NAME, assignToMachine, describeRun, findAgentAccount, listMachines, machineClassFrom } from "../src/machines.js";
 
 function fakeJira({ users, assignee = null, putStatus = 204 } = {}) {
   const calls = [];
@@ -131,4 +131,36 @@ test("assigning to a type with no machine says how to connect one, and assigns n
   assert.equal(result.ok, false);
   assert.match(result.message, /^No Computer is connected on this site yet\. To connect one, a Jira admin opens .* PLAT-5 was not assigned\.$/);
   assert.equal(calls.some((call) => call.method === "PUT"), false);
+});
+
+test("the Dispatcher says what the machine will do, in the panel's words, before it asks to assign", async () => {
+  const saved = { classKey: "simulation-server", job: "cavity", values: { reynolds: 1000, deltaT: 0.1 }, unitId: null };
+  const jira = async (method, path) => ({ status: 200, body: { fields: { summary: "x" }, properties: { "legion-job": saved } } });
+  const checks = [];
+  const sim = { ...MACHINES, classes: MACHINES.classes.map((c) => (c.key === "simulation-server" ? { ...c, jobs: [{ id: "cavity", label: "Lid-driven cavity flow" }] } : c)) };
+  const cloud = async (path, body) => {
+    if (path === "/forge/machines") return sim;
+    checks.push(body);
+    return body.values.mesh === "100"
+      ? { ok: false, message: "Refused: 100 cells per side is over Practice Server's limit (5–40), set by its owner. Nothing ran. Only the owner can raise it." }
+      : { ok: true, values: {}, missing: [], sentence: "A free Simulation Server will run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s, with a 0.1 s time step." };
+  };
+  const said = await describeRun({ issueKey: "PLAT-7", machine: "Simulation Server" }, { jira, cloud });
+  assert.deepEqual(said, { ok: true, message: "A free Simulation Server will run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s, with a 0.1 s time step." });
+  assert.deepEqual(checks[0], { classKey: "simulation-server", job: "cavity", values: { reynolds: "1000", deltaT: "0.1" } }, "the saved job, checked by the panel's own job check");
+
+  // Past the owner's limits: refused, and assign-to-machine assigns nothing.
+  saved.values.mesh = 100;
+  const refused = await describeRun({ issueKey: "PLAT-7", machine: "Simulation Server" }, { jira, cloud });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /^Refused: 100 cells per side is over Practice Server's limit/);
+  const { jira: assigning, calls } = fakeJira({ users: USERS });
+  const withJob = async (method, path, body) => (method === "GET" && path.includes("properties=") ? jira(method, path) : assigning(method, path, body));
+  const no = await assignToMachine({ issueKey: "PLAT-7", machine: "Simulation Server" }, { jira: withJob, cloud, accountId: "user-1" });
+  assert.equal(no.ok, false);
+  assert.match(no.message, /Only the owner can raise it\. PLAT-7 was not assigned\.$/);
+  assert.equal(calls.some((call) => call.method === "PUT"), false);
+
+  // A job saved for another machine type isn't used; a type with no machine is refused.
+  assert.match((await describeRun({ issueKey: "PLAT-7", machine: "Computer" }, { jira, cloud })).message, /^No Computer is connected on this site yet\./);
 });

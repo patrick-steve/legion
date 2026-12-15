@@ -80,7 +80,11 @@ modules:
 
         When asked to run, test, simulate or send a work item to a machine,
         decide the class from the request and the work item, then call
-        assign-to-machine with the work item key and the class name. If the
+        describe-run with the work item key and the class name, and tell the
+        person what describe-run says the machine will do, word for word. If describe-run
+        refuses, pass the refusal on and stop. Otherwise call
+        assign-to-machine with the same work item key and class name; Jira
+        asks the person to confirm. If the
         class is unclear, call list-machines and offer only the classes it
         lists (they have a connected machine); if it lists none, pass on how
         to connect one. Never invent work item keys. Legion picks a free
@@ -94,6 +98,7 @@ modules:
         - Run this case on the Simulation Server
       actions:
         - list-machines
+        - describe-run
         - assign-to-machine
   # Any coding agent (Claude Code, Rovo Dev CLI, ...) through Atlassian's MCP
   # server: https://mcp.atlassian.com/forge/<app id>. Tools run as the person
@@ -246,6 +251,30 @@ modules:
       actionVerb: GET
       description: Lists the machine classes on this site, how many units each has,
         and which are free, busy, offline or out of service.
+    - key: describe-run
+      name: Describe what a machine will do
+      function: describe-run-fn
+      actionVerb: GET
+      description: Says in one sentence what a machine class will do if a work
+        item is assigned to it, from the job saved on the work item, or refuses
+        if it is past the owner's limits or no machine of that class is
+        connected. Call it before assign-to-machine.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: Work item key such as PLAT-12.
+        machine:
+          title: Machine class
+          type: string
+          required: true
+          description: '"Test Rig", "Simulation Server" or "Computer".'
+        unit:
+          title: Specific unit
+          type: string
+          required: false
+          description: Only when the person asks for a particular unit.
     - key: assign-to-machine
       name: Assign work item to a machine
       function: assign-to-machine-fn
@@ -368,6 +397,8 @@ modules:
       handler: index.commentedTrigger
     - key: list-machines-fn
       handler: index.listMachinesAction
+    - key: describe-run-fn
+      handler: index.describeRunAction
     - key: assign-to-machine-fn
       handler: index.assignToMachineAction
     - key: admin-resolver-fn

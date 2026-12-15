@@ -1,7 +1,7 @@
 // Forge function handlers: Rovo actions and the admin page resolver.
 import { asApp, asUser, assumeTrustedRoute, invokeRemote } from "@forge/api";
 import ResolverModule from "@forge/resolver";
-import { assignToMachine, listMachines } from "./machines.js";
+import { assignToMachine, describeRun, listMachines } from "./machines.js";
 import { getMachineHistoryTool, getRunResultTool, listMachinesTool, runOnMachineTool, suggestAnswerTool } from "./mcp.js";
 import { answerQuestion, approveRun, assignMachine, clearJob, declineRun, loadPanel, saveJob } from "./panel.js";
 import { onAssigned, onCommented, onUpdated } from "./triggers.js";
@@ -53,6 +53,15 @@ async function cloud(path, body) {
 export async function listMachinesAction() {
   try {
     return await listMachines(cloud);
+  } catch (error) {
+    console.error(String(error));
+    return "Legion Cloud is not reachable right now.";
+  }
+}
+
+export async function describeRunAction(payload) {
+  try {
+    return (await describeRun(payload, { jira: jiraClient(true), cloud })).message;
   } catch (error) {
     console.error(String(error));
     return "Legion Cloud is not reachable right now.";

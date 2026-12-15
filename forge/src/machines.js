@@ -85,10 +85,9 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
   const machineClass = machineClassFrom(payload?.machine);
   if (!machineClass)
     return { ok: false, message: `Pick one of: ${MACHINE_CLASSES.map((c) => c.name).join(", ")}.` };
-  const overview = await cloud("/forge/machines", {});
-  if (!overview.classes?.find((c) => c.key === machineClass.key)?.units.length)
-    return { ok: false, message: `${notConnected(machineClass.name)} ${issueKey} was not assigned.` };
   const unit = typeof payload?.unit === "string" ? payload.unit.trim().slice(0, 60) : "";
+  const plan = await describeRun({ issueKey, machine: machineClass.name, unit }, { jira, cloud });
+  if (!plan.ok) return { ok: false, message: `${plan.message.replace(/ Nothing ran\.$/, "")} ${issueKey} was not assigned.` };
   const agent = await findAgentAccount(machineClass.name, jira);
   if (!agent)
     return { ok: false, message: `The ${machineClass.name} agent is not set up on this site yet. Ask an admin to check the app installation.` };
@@ -120,6 +119,52 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
     ok: true,
     message: `Assigned ${issueKey} to the ${machineClass.name}. It will pick a free unit and post progress in the work item's agent panel; the run record is added as a comment when it finishes.`,
   };
+}
+
+const SAVED_JOB_PROPERTY = "legion-job"; // as in panel.js
+
+/**
+ * What the machine will do if this work item is assigned to it, in the same
+ * words as Legion's panel ("A free Simulation Server will run ..."), from the
+ * job saved on the work item or, with none, the machine type's only job at its
+ * defaults. Refuses, as the panel does, past the owner's limits or when no
+ * machine of the type is connected. Reads only; the Dispatcher shows it before
+ * asking to assign (assign-to-machine, which Rovo confirms).
+ */
+export async function describeRun(payload, { jira, cloud }) {
+  const issueKey = issueKeyFrom(payload);
+  if (!issueKey) return { ok: false, message: "Give a work item key such as PLAT-12." };
+  const overview = await cloud("/forge/machines", {});
+  const connected = (overview.classes ?? []).filter((c) => c.units.length);
+  const machineClass = machineClassFrom(payload?.machine);
+  if (!machineClass)
+    return {
+      ok: false,
+      message: connected.length ? `Pick one of: ${connected.map((c) => c.name).join(", ")}.` : `No machines are connected on this site yet. ${HOW_TO_CONNECT}`,
+    };
+  const info = connected.find((c) => c.key === machineClass.key);
+  if (!info) return { ok: false, message: `${notConnected(machineClass.name)} Nothing ran.` };
+
+  const issue = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=summary&properties=${SAVED_JOB_PROPERTY}`);
+  if (issue.status === 404) return { ok: false, message: `${issueKey} does not exist or you can't see it.` };
+  const raw = issue.body?.properties?.[SAVED_JOB_PROPERTY];
+  const saved = raw && typeof raw === "object" && raw.classKey === machineClass.key && typeof raw.job === "string" ? raw : undefined;
+  const jobs = info.jobs ?? [];
+  const job = saved?.job ?? (jobs.length === 1 ? jobs[0].id : undefined);
+  if (!job)
+    return {
+      ok: true,
+      message: `No job is saved on ${issueKey} for the ${machineClass.name}, and it offers several: ${jobs.map((j) => j.label ?? j.id).join(", ")}. Choose one in the Legion panel on the work item first, or assign it anyway and the machine will ask which.`,
+    };
+  const wantedUnit = typeof payload?.unit === "string" ? payload.unit.trim().toLowerCase() : "";
+  const unitId = wantedUnit
+    ? info.units.find((u) => u.unitId.toLowerCase() === wantedUnit || u.label.toLowerCase() === wantedUnit)?.unitId ?? payload.unit.trim()
+    : (saved?.unitId ?? null);
+  const values = Object.fromEntries(Object.entries(saved?.values ?? {}).map(([key, value]) => [key, String(value)]));
+  const check = await cloud("/forge/job-check", { classKey: machineClass.key, job, values, ...(unitId ? { unitId } : {}) });
+  if (!check?.ok) return { ok: false, message: check?.message ?? "Legion couldn't check this job just now. Nothing ran." };
+  const asks = check.missing?.length ? ` It will ask for: ${check.missing.join(", ")}.` : "";
+  return { ok: true, message: `${check.sentence}${asks}` };
 }
 
 function unitRefusal(error, unit) {
