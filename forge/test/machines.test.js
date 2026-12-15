@@ -103,11 +103,17 @@ test("the Dispatcher can ask for a specific unit; an unknown unit stops the assi
   assert.equal(refused.calls.some((call) => call.method === "PUT"), false);
 });
 
-test("an issue already on the machine is not reassigned", async () => {
+test("a work item already on the machine runs again, unless a run is going", async () => {
+  const running = fakeJira({ users: USERS, assignee: { accountId: "rig" } });
+  const busy = await assignToMachine({ issueKey: "PLAT-1", machine: "Test Rig" }, { jira: running.jira, cloud: fakeCloud([], async () => ({ run: { live: true } })) });
+  assert.match(busy.message, /^The Test Rig is already running PLAT-1\./);
+  assert.equal(running.calls.some((call) => call.method === "PUT"), false);
+
   const { jira, calls } = fakeJira({ users: USERS, assignee: { accountId: "rig" } });
-  const result = await assignToMachine({ issueKey: "PLAT-1", machine: "Test Rig" }, { jira, cloud: fakeCloud() });
-  assert.match(result.message, /already assigned/);
-  assert.equal(calls.some((call) => call.method === "PUT"), false);
+  const again = await assignToMachine({ issueKey: "PLAT-1", machine: "Test Rig" }, { jira, cloud: fakeCloud([], async () => ({ run: { live: false } })) });
+  assert.equal(again.ok, true, again.message);
+  assert.match(again.message, /^Running PLAT-1 again on the Test Rig\./);
+  assert.deepEqual(calls.filter((call) => call.method === "PUT").map((call) => call.body), [{ accountId: null }, { accountId: "rig" }], "unassigned, then assigned: Jira starts the agent");
 });
 
 test("the machine list reads well for Rovo", async () => {

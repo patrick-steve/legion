@@ -97,8 +97,13 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
 
   const current = await jira("GET", `/rest/api/3/issue/${q(issueKey)}?fields=assignee,summary`);
   if (current.status === 404) return { ok: false, message: `${issueKey} does not exist or you can't see it.` };
-  if (current.body?.fields?.assignee?.accountId === agent.accountId)
-    return { ok: true, message: `${issueKey} is already assigned to the ${machineClass.name}.` };
+  // Already on this machine: run it again, as the panel's Run again does (Jira
+  // only starts the agent when the assignee changes), unless a run is going.
+  const again = current.body?.fields?.assignee?.accountId === agent.accountId;
+  if (again) {
+    const panel = await cloud("/forge/panel", { issueKey });
+    if (panel?.run?.live) return { ok: true, message: `The ${machineClass.name} is already running ${issueKey}. Progress is in Legion's panel on the work item.` };
+  }
 
   if (unit && !accountId) return { ok: false, message: "I couldn't tell who is asking, so I can't reserve a specific unit. Try again without one." };
   if (accountId) {
@@ -110,6 +115,11 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
       if (unit) return { ok: false, message: unitRefusal(error, unit) };
     }
   }
+  if (again) {
+    const clear = await jira("PUT", `/rest/api/3/issue/${q(issueKey)}/assignee`, { accountId: null });
+    if (clear.status !== 204)
+      return { ok: false, message: `Jira refused the assignment (${clear.status}). You may not have permission to assign ${issueKey}.` };
+  }
   const put = await jira("PUT", `/rest/api/3/issue/${q(issueKey)}/assignee`, { accountId: agent.accountId });
   if (put.status !== 204)
     return { ok: false, message: `Jira refused the assignment (${put.status}). You may not have permission to assign ${issueKey}.` };
@@ -120,7 +130,7 @@ export async function assignToMachine(payload, { jira, cloud, accountId }) {
     };
   return {
     ok: true,
-    message: `Assigned ${issueKey} to the ${machineClass.name}. It will pick a free unit and post progress in the work item's agent panel; the run record is added as a comment when it finishes.`,
+    message: `${again ? "Running" : "Assigned"} ${issueKey} ${again ? "again on" : "to"} the ${machineClass.name}. It will pick a free unit and post progress in the work item's agent panel; the run record is added as a comment when it finishes.`,
   };
 }
 
