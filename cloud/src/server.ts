@@ -382,7 +382,7 @@ export function createServer(options: ServerOptions): Express {
         const run = held ? store.run(held.runId) : undefined;
         const state = !online || unit.state === "out-of-service"
           ? "out-of-service"
-          : held?.helpIssueKey || held?.waiting
+          : held?.needsHelp || held?.waiting
             ? "needs-help"
             : held || unit.state === "busy"
               ? "running"

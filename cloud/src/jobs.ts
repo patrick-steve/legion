@@ -297,11 +297,12 @@ export class JobManager {
   }
 
   /** The live run each unit holds, for the machines page: its work item, and the help request it waits on. */
-  liveRunsByUnit(tenantId: string): Map<string, { runId: string; issueKey: string; waiting: boolean; helpIssueKey: string | null }> {
-    const live = new Map<string, { runId: string; issueKey: string; waiting: boolean; helpIssueKey: string | null }>();
+  liveRunsByUnit(tenantId: string): Map<string, { runId: string; issueKey: string; waiting: boolean; needsHelp: boolean; helpIssueKey: string | null }> {
+    const live = new Map<string, { runId: string; issueKey: string; waiting: boolean; needsHelp: boolean; helpIssueKey: string | null }>();
     for (const job of this.jobs.values())
       if (job.tenantId === tenantId && job.unitId)
-        live.set(job.unitId, { runId: job.runId, issueKey: job.request.issueKey, waiting: job.waiting, helpIssueKey: job.help?.issueKey ?? null });
+        // needsHelp from the moment the machine asks, before its Jira task exists.
+        live.set(job.unitId, { runId: job.runId, issueKey: job.request.issueKey, waiting: job.waiting, needsHelp: Boolean(job.help), helpIssueKey: job.help?.issueKey ?? null });
     return live;
   }
 
