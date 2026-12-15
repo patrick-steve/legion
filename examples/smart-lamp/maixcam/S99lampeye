@@ -9,12 +9,13 @@ case "$1" in
     printf "Starting lamp eye: "
     killall launcher_daemon launcher maixvision_server 2>/dev/null
     sleep 1
-    (cd /root && nohup python3 -u /root/lamp_eye.py > /root/lamp_eye.log 2>&1 < /dev/null &)
+    # Restarted if it ever stops; the rig reports a camera fault meanwhile.
+    (cd /root && nohup sh -c 'while true; do python3 -u /root/lamp_eye.py >> /root/lamp_eye.log 2>&1 < /dev/null; echo "lamp eye stopped, restarting" >> /root/lamp_eye.log; sleep 2; done' > /dev/null 2>&1 &)
     echo "OK"
     ;;
   stop)
     printf "Stopping lamp eye: "
-    pkill -f lamp_eye.py
+    pkill -f "while true; do python3" ; pkill -f lamp_eye.py
     echo "OK"
     ;;
   restart)

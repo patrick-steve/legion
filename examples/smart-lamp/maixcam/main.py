@@ -156,10 +156,16 @@ while not app.need_exit():
     on = pixels >= config["min_pixels"]
     img.draw_rect(roi[0], roi[1], roi[2], roi[3], image.COLOR_GREEN if on else image.COLOR_RED, 2)
     img.draw_string(4, 4, "LED ON" if on else "LED OFF", image.COLOR_GREEN if on else image.COLOR_RED)
-    streamer.write(img)
-    # The snapshot is encoded 5 times a second, not every frame: JPEG buffers
-    # come from the camera's small media memory.
-    jpeg = img.to_format(image.Format.FMT_JPEG).to_bytes() if frame % 6 == 0 else None
+    # One JPEG encode per frame, shared by the live view and the snapshot: two
+    # encodes at once made the camera's encoder fail ("convert format failed").
+    # A failed encode skips this frame's picture; the LED reading still counts.
+    try:
+        jpeg_image = img.to_format(image.Format.FMT_JPEG)
+        streamer.write(jpeg_image)
+        jpeg = jpeg_image.to_bytes() if frame % 6 == 0 else None
+    except RuntimeError as error:
+        print("JPEG encode failed: %s" % error)
+        jpeg = None
     with lock:
         latest.update(on=on, pixels=pixels, frame=frame, at=time.time())
         if jpeg is not None:
