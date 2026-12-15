@@ -90,7 +90,7 @@ function App() {
         <SectionMessage appearance="information" title="No machines on this site yet">
           <Text>
             To see one take a work item, a Jira admin opens ⚙ Settings → Marketplace apps → Legion machines and clicks Try a sample: it adds
-            Legion's practice machine, a Simulation Server Legion hosts. To connect your own machine, they follow Connect a machine on the same
+            Legion's practice machine, a Simulation Server that Legion hosts. To connect your own machine, they follow Connect a machine on the same
             page.
           </Text>
         </SectionMessage>
