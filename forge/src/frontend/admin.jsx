@@ -230,7 +230,7 @@ function TrySample({ onDone }) {
       </Text>
       {projects && !options.length ? (
         <SectionMessage appearance="warning">
-          <Text>You can't create work items in any project on this site, so there's nowhere to put the sample.</Text>
+          <Text>There's no software or business project on this site you can create work items in, so there's nowhere to put the sample. Legion's panel shows in those two kinds of project.</Text>
         </SectionMessage>
       ) : (
         <Stack space="space.100">

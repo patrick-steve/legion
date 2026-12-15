@@ -17,15 +17,28 @@ export const SAMPLE_JOB = {
 const PROJECT_KEY = /^[A-Z][A-Z0-9_]{0,49}$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Projects the person can create work items in, by name (the first is the default). */
+// Legion's panel shows on work items in software and business projects. Live
+// finding (15 Dec 2026): a Product Discovery idea has no panel, so the sample
+// would be a dead end there; service projects are left out too.
+const PANEL_PROJECT_TYPES = ["software", "business"];
+
+/** Projects the person can create work items in and where Legion's panel shows, by name (the first is the default). */
 export async function sampleProjects({ jira }) {
-  const response = await jira("GET", "/rest/api/3/project/search?action=create&maxResults=50&orderBy=name");
+  const response = await jira("GET", `/rest/api/3/project/search?action=create&typeKey=${PANEL_PROJECT_TYPES.join(",")}&maxResults=50&orderBy=name`);
   const values = Array.isArray(response.body?.values) ? response.body.values : [];
-  return values.filter((p) => PROJECT_KEY.test(p?.key ?? "")).map((p) => ({ key: p.key, name: String(p.name ?? p.key) }));
+  return values
+    .filter((p) => PROJECT_KEY.test(p?.key ?? "") && PANEL_PROJECT_TYPES.includes(p?.projectTypeKey))
+    // Software projects first: that's where machines usually take work, so the default is one.
+    .sort((x, y) => PANEL_PROJECT_TYPES.indexOf(x.projectTypeKey) - PANEL_PROJECT_TYPES.indexOf(y.projectTypeKey))
+    .map((p) => ({ key: p.key, name: String(p.name ?? p.key) }));
 }
 
 export async function trySample(projectKey, { jira, cloud, accountId, wait = 1000, tries = 15 }) {
   if (!PROJECT_KEY.test(projectKey ?? "")) return { ok: false, message: "Pick a project for the sample work item." };
+  const project = await jira("GET", `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
+  if (project.status >= 400) return { ok: false, message: `${projectKey} doesn't exist or you can't see it.` };
+  if (!PANEL_PROJECT_TYPES.includes(project.body?.projectTypeKey))
+    return { ok: false, message: `Pick a software or business project: Legion's panel doesn't show on ${projectKey}'s work items.` };
   // 0. Jira must have the machine as an assignee (Rovo), or nothing can run: check before making anything.
   const className = MACHINE_CLASSES.find((c) => c.key === SAMPLE_JOB.classKey)?.name ?? "Simulation Server";
   if (!(await findAgentAccount(className, jira))) return { ok: false, message: noAgent(className) };

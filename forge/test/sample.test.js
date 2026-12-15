@@ -12,7 +12,19 @@ function fakes({ practiceOn = false, readyAfter = 1, canCreate = true, rovo = tr
   const jira = async (method, path, body) => {
     calls.push({ method, path, body });
     if (method === "GET" && path.startsWith("/rest/api/3/project/search"))
-      return { status: 200, body: { values: [{ key: "DEMO", name: "Demo" }, { key: "bad key", name: "x" }, { key: "PLAT", name: "Platform" }] } };
+      return {
+        status: 200,
+        body: {
+          values: [
+            { key: "DEMO", name: "Demo", projectTypeKey: "software" },
+            { key: "bad key", name: "x", projectTypeKey: "software" },
+            { key: "IDEA", name: "Ideas", projectTypeKey: "product_discovery" },
+            { key: "PLAT", name: "Platform", projectTypeKey: "business" },
+          ],
+        },
+      };
+    if (method === "GET" && path.startsWith("/rest/api/3/project/"))
+      return { status: 200, body: { key: path.split("/").pop(), projectTypeKey: path.endsWith("/IDEA") ? "product_discovery" : "software" } };
     if (method === "GET" && path.includes("/createmeta/"))
       return canCreate ? { status: 200, body: { issueTypes: [{ id: "1", name: "Sub-task", subtask: true }, { id: "2", name: "Task", subtask: false }] } } : { status: 403 };
     if (method === "POST" && path === "/rest/api/3/issue") return { status: 201, body: { key: "DEMO-1" } };
@@ -39,11 +51,20 @@ function fakes({ practiceOn = false, readyAfter = 1, canCreate = true, rovo = tr
   return { jira, cloud, calls };
 }
 
-test("the sample's project list is the projects the person can create work items in", async () => {
-  assert.deepEqual(await sampleProjects(fakes()), [
+test("the sample's project list is the projects the person can create work items in, where Legion's panel shows", async () => {
+  const f = fakes();
+  assert.deepEqual(await sampleProjects(f), [
     { key: "DEMO", name: "Demo" },
     { key: "PLAT", name: "Platform" },
   ]);
+  assert.match(f.calls[0].path, /typeKey=software,business/);
+});
+
+test("Try a sample refuses a project where the panel doesn't show, before making anything", async () => {
+  const f = fakes();
+  const result = await trySample("IDEA", { ...f, wait: 1 });
+  assert.match(result.message, /Pick a software or business project/);
+  assert.ok(!f.calls.some((c) => c.method === "POST" || c.path === "/forge/admin/practice"));
 });
 
 test("Try a sample adds the practice machine, waits for it, creates the work item and runs it there, as the person", async () => {
