@@ -1,64 +1,93 @@
 # Legion
 
-**Your machines, now on the team. Your AI agents, now with hands.**
+**Assign Jira work to your team's machines.**
 
-Legion is a Jira app that makes machines Jira assignees. Connect a test rig, a simulation server or any computer, and it shows up in Jira as a machine type you can assign work items to. Assign a work item to it, and the machine:
+[![CI](https://github.com/patrick-steve/legion/actions/workflows/ci.yml/badge.svg)](https://github.com/patrick-steve/legion/actions/workflows/ci.yml) · coverage 93.6% · [![npm](https://img.shields.io/npm/v/legion-bridge)](https://www.npmjs.com/package/legion-bridge) · MIT
 
-- **runs the job** you chose in Legion's panel on the work item, within the limits its owner set;
-- **reports progress** live, and **asks in Jira** when it needs a value;
-- **puts a task on a person's board** when it needs a pair of hands (plug something in, load a sample), and carries on when that task is Done;
-- **attaches its results** (files, charts) and **writes a run record** on the work item: who asked, who approved, what ran, the outcome;
-- **raises its own repair ticket** when it breaks. That ticket blocks the work, and the machine returns to service only after the repair and a passing self-check.
+**Codegeist 2026 · Apps for Specialized Industries · also entered for Best Agents and Best app with Atlassian MCP.**
 
-People assign work by hand or through automation rules. **AI agents** propose work through Rovo or any MCP client, such as Claude Code. Agents propose, people approve: an agent's run waits for a person's Approve in Jira.
+**[Install](https://developer.atlassian.com/console/install/a3945661-3935-4f96-8210-6bf87d67909c?signature=AYABeODn%2FIhJVg42EeFLY3TZy38AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB%2BJ71sixHiBRwIg59Rjj6ZgAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDLzYasPHK9GsfU7oYQIBEIA71UR0VqbzrVLWJbyNFdjRPxt3tH4b5WgwEFY5vo7olbQpuy2xZNp3qhpA%2Fafl3zZn5iIrDrR9Ecubao0AB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHZYMZW2ZYPW7d4uPMsyoXtAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMHUWRs160uB7zerBpAgEQgDusJz3%2F2N7QDw27F5JO1LbOhPQDuLEQ2R3vnafPwM4CtL8ZSJ9B6Bhy4GyzGEGN6RrJgu2ZGz7Dps%2BxJwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAaBngUPBXXboyY53Gel3XWwAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy45IrG5pUdGNWuodICARCAO3pYLsP08CmSOsvYs%2BFxMPdIZUdyDM3Bq6Za%2FbbHqYut106B80aYPOUgH1dBXG31CeFC2gGALUzXQtwfAgAAAAAMAAAQAAAAAAAAAAAAAAAAALSicsBedXxUVg1hqILwN%2Fv%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJ49IlPjvJXZZx0VKmT49o%2Fz2j2XK6uevCilTBc3ijWZfVLyEhoVG1ljFwm%2FBdsSP0mkgfhmBH6tYmH2%2FkSbjEdQXI%3D&product=jira)** · **[Watch the video](https://youtu.be/st67qyx_zyo)** · **[Try it: a real run in about a minute](#testing-for-judges-about-5-minutes-no-hardware)**
+
+![A person presses the Smart Lamp's button; Legion's panel goes from "Needs help" to "Running", because the machine saw the press, closed its help task and carried on.](docs/help-request.gif)
+
+*AI can think. Only the machine knows what really happened.*
+
+At my university lab, using a shared test bench meant walking around asking who had it, then running the tests by hand. The booking system only held the slot: nothing ran until someone came. At my own startup, it happened again.
+
+## The problem
+
+- **Who:** hardware test teams, R&D labs at device makers, automotive test benches, simulation teams: anyone whose company shares machines.
+- **Today:** you find out who has the machine by asking around. A booking only holds the slot, so nothing runs until someone comes, and the hands-on steps live in someone's head.
+- **What it costs:** booked isn't running. One university nanofab measures enabled time against reserved time, and warns users who fall under 60% ([CUNY ASRC](https://asrc.gc.cuny.edu/facilities/nanofabrication/policies-procedures-resources/equipment-access-reservations)).
+
+Even ChromeOS developers book shared test devices: their guide says to check out lab-based test devices with a tool called crosfleet, and a lease lasts 60 minutes by default ([source](https://www.chromium.org/chromium-os/developer-library/guides/device/crosfleet/)). The lease holds the device; someone still has to run the test.
+
+Labs were first. Any machine your company shares can be a teammate.
 
 Built for Codegeist 2026 on Atlassian Forge.
 
-## Try it in five minutes (no hardware needed)
+## What it does
 
-1. **Install Legion** on your Jira site. A Jira admin needs to do this.
-2. In Jira, open **⚙ Settings → Marketplace apps → Legion machines**.
-3. Choose your machine:
-   - **This computer:** under **Connect a machine**, click **Get a pairing code**, then on your computer (Node.js 22.4+):
+Legion makes machines Jira assignees. Connect a test rig, a simulation server or any computer, and it shows up in Jira as a machine type you can assign work items to. Then:
 
-     ```sh
-     npx legion-bridge add benchmark
-     npx legion-bridge --code <your code>
-     ```
+1. **Connect** a machine once: a pairing code, the jobs it may do, and its owner's limits. It takes no work until a Jira admin approves it.
+2. **Assign** it a work item, as you would a teammate: by hand, from an automation rule, or through an AI agent (Rovo or any coding agent over MCP). Agents propose; a person clicks Approve before anything runs. Legion's panel on the work item says in one sentence what the machine will do, for example *"A free Simulation Server will run the lid-driven cavity flow at Reynolds number 1,000 on a 20 × 20 grid to t = 0.5 s, with a 0.1 s time step."*
+3. **It runs, and gives work back** when it needs a person. A free machine of that type picks it up, reports progress, and attaches its results. When it needs a value, it asks in Legion's panel. When a step needs a person (plug something in, load a sample), it puts a task on that person's board, which blocks the work, and carries on when the task is Done. If the same problem comes back, the task goes to whoever fixed it last time, and says so.
+4. **Every run leaves a trace** on the work item: who asked, who approved, what ran, what was refused, and the result. Jira search can query it, for example `legionMachine = "cfd-01" AND legionOutcome = "Failed"`.
 
-     Back on the admin page, **PC 1 wants to join** appears. Check its type, name and jobs, then click **Approve**.
-   - **No machine to hand:** under **Practice machine**, click **Add a practice machine**. Legion hosts a Simulation Server that runs real OpenFOAM (the lid-driven cavity flow) with small limits.
-4. Create a work item, open **Legion** in its right-hand column, choose a job, and assign the work item to **Computer** (or **Simulation Server**).
+What a team gets:
 
-Try the **Mains vs battery comparison** job on a laptop. It runs once on mains power, then puts "Unplug its power cable" on your board. When you mark that task Done, it checks the laptop really is on battery, runs again, and attaches a chart of the difference.
+- **No more walking around asking.** Assign the work item to the machine type. A free unit takes it, or it waits in the queue.
+- **People only when the machine needs them.** On our demo site, a laptop asked its owner to unplug the charger, checked it really was on battery, and attached the result: 30% slower on battery.
+- **AI agents get the context they can't guess:** the real result from the real machine, inside its owner's limits. Agents propose; a person approves.
+- **The owner sets the limits; the machine enforces them.** Limits live in a connector file on the machine's own computer, and are checked in the form, by Legion when the run starts, and again on that computer. A request past a limit is refused with the limit quoted, and nothing runs.
+- **Faults become repair tickets.** A machine that reports a fault goes out of service, raises a repair ticket that blocks the work, and comes back only when the ticket is resolved and its own self-check passes.
 
-## What a team gets
+## Testing for judges (about 5 minutes, no hardware)
 
-| | |
-|---|---|
-| **Assign work to machines** | Each machine type is a Jira assignee. Legion picks a free machine of that type, or the one you asked for, and queues the work when all are busy. |
-| **Owners set the limits** | Jobs, values and hard limits live in a connector file on the machine's own computer. Legion sends a job name and values, never commands. A request past a limit is refused with the limit quoted, and nothing runs. A Jira admin can narrow limits further, never widen them. |
-| **New machines need approval** | A machine that connects takes no work until a Jira admin approves it, its type, its name and the jobs it may run. |
-| **People in the loop** | Questions go to the person who assigned the work. Help steps become tasks on a person's board that block the work. If the same problem comes back, the task goes to whoever fixed it last time, and says so. |
-| **AI agents propose, people approve** | The Legion Dispatcher Rovo agent and Legion's MCP tools let an agent find a machine, propose a run and suggest answers, each with its reason. Every proposal waits for a person's Approve in Legion's panel. The run record names both: "Proposed by <agent> (AI agent), acting for <person> · approved by <person>". |
-| **Searchable history** | Every run leaves data on its work item that Jira search can query, for example `legionRanOn = "cfd-01"`, `legionMachine = "cfd-01" AND legionOutcome = "Failed"` or `legionRanAt >= -7d`. Agents read the same history with `get_machine_history`. |
-| **Faults become repair tickets** | A machine that reports a fault goes out of service at once and raises a repair ticket that blocks the work. It comes back only when the ticket is resolved and its own self-check passes. |
+1. **Install Legion** on your Jira site with [this installation link](https://developer.atlassian.com/console/install/a3945661-3935-4f96-8210-6bf87d67909c?signature=AYABeODn%2FIhJVg42EeFLY3TZy38AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB%2BJ71sixHiBRwIg59Rjj6ZgAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDLzYasPHK9GsfU7oYQIBEIA71UR0VqbzrVLWJbyNFdjRPxt3tH4b5WgwEFY5vo7olbQpuy2xZNp3qhpA%2Fafl3zZn5iIrDrR9Ecubao0AB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHZYMZW2ZYPW7d4uPMsyoXtAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMHUWRs160uB7zerBpAgEQgDusJz3%2F2N7QDw27F5JO1LbOhPQDuLEQ2R3vnafPwM4CtL8ZSJ9B6Bhy4GyzGEGN6RrJgu2ZGz7Dps%2BxJwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAaBngUPBXXboyY53Gel3XWwAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAy45IrG5pUdGNWuodICARCAO3pYLsP08CmSOsvYs%2BFxMPdIZUdyDM3Bq6Za%2FbbHqYut106B80aYPOUgH1dBXG31CeFC2gGALUzXQtwfAgAAAAAMAAAQAAAAAAAAAAAAAAAAALSicsBedXxUVg1hqILwN%2Fv%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJ49IlPjvJXZZx0VKmT49o%2Fz2j2XK6uevCilTBc3ijWZfVLyEhoVG1ljFwm%2FBdsSP0mkgfhmBH6tYmH2%2FkSbjEdQXI%3D&product=jira). A Jira admin needs to do this, on a site with Rovo: Legion's machines join Jira as Rovo agents. Atlassian's demo sites have Rovo; a free developer site doesn't.
+2. Open **⚙ Settings → Marketplace apps → Legion machines**. At the top, under **Try a sample**, pick a project and click **Try a sample**. Legion adds its **Practice Server** (a real OpenFOAM simulation server it hosts, with small limits: up to 40 × 40 cells, 2 s of simulated time), creates a sample work item and assigns it to **Simulation Server**, all as you.
+3. Click **Open** on the work item it names and expand **Legion** in the right-hand column: it shows the run; within a minute it attaches a velocity plot and the residuals and writes the run record. To run your own, open **Legion** on any work item, choose **Simulation Server → Lid-driven cavity flow**, and assign it.
+4. **Ask Rovo.** With the sample work item open, click **Ask Rovo**, choose the **Legion Dispatcher** agent, and click **Run this case on the Simulation Server**. Rovo's **Please review** card shows what the machine will do, for example *"A free Simulation Server will run the lid-driven cavity flow at Reynolds number 100 on a 20 × 20 grid to t = 0.5 s, using a 0.005 s time step."* Legion checks that those values are what will really run. Click **Confirm selected**, and it runs again; the run record says it was assigned by Legion Dispatcher (AI agent) and approved by you.
+5. **Watch it ask.** In the panel, click **Change job**, set **Reynolds number 1,000** and **Time step 0.1**, and click **Run again**. The solver blows up, and Practice Server asks in the panel whether to retry with a smaller time step. Answer **A**: it reruns and attaches the first attempt's solver log too.
+6. **Watch it refuse.** Set **Mesh** to **100** and try to assign. Legion refuses, quoting Practice Server's limit, and nothing runs.
+7. **Find it again.** In Jira search (JQL): `legionRanOn = "practice-01"` lists every work item that ran on the Practice Server, and `legionOutcome = "Failed"` the ones that failed. Each work item's run record has every step, including the solver blowing up.
 
-## AI agents over MCP
+**Even your own laptop** can be a machine. On the admin page, under **Connect a machine**, click **Get a pairing code**, then on your computer (Node.js 22.4+):
 
-Legion's tools are served by Atlassian's MCP server, as the person who connects:
+```sh
+npx legion-bridge add benchmark
+npx legion-bridge --code <your code>
+```
+
+**PC 1 wants to join** appears on the admin page: check its type, name and jobs, and click **Approve**. Assign a work item to **Computer** with the **Mains vs battery comparison** job: it runs on mains and puts "Unplug its power cable" on your board. Unplug it: the computer sees it is on battery, Legion moves that task to Done for you, and it runs again and attaches a chart of the difference.
+
+**AI agents, now with hands (optional).** Through Atlassian's MCP server, a coding agent can run a job on a real machine and read what really happened. A person approves first. A site admin allows Legion's tools once, under Atlassian Administration → Apps → Sites → your site → Connected apps → Legion → **Expose tools via external MCP endpoint**. Then, in Claude Code:
 
 ```sh
 claude mcp add --transport http legion https://mcp.atlassian.com/forge/a3945661-3935-4f96-8210-6bf87d67909c
 ```
 
-Five tools: `list_machines`, `run_on_machine`, `get_run_result`, `suggest_answer`, `get_machine_history`. The skill in [`skills/legion/SKILL.md`](skills/legion/SKILL.md) tells an agent how to use them. A site admin first allows Legion's tools under Atlassian Administration → Apps → Sites → your site → Connected apps → Legion → Tools.
+Ask it to run something on the Simulation Server for a work item. It proposes the run; reload the work item, and Legion's panel shows what the agent wants to run and why. Nothing happens until you click **Approve and run**. Then ask the agent what happened: it reads the result, the steps and the result files.
 
-## Connect your own machine
+### For judges: where to see each criterion
 
-Any command-line tool can be a machine. Describe its jobs, values and limits in a connector file, add it with `legion-bridge add ./connector.json`, and it talks back to Jira with lines such as `@legion progress`, `@legion ask`, `@legion help` and `@legion attach`. See [`bridge/README.md`](bridge/README.md).
+| Criterion | Where to see it | Checked on a live site |
+|---|---|---|
+| Technological Implementation | Steps 3–7: a real OpenFOAM run on Legion's own server, a question in the middle of a run, a refusal at the owner's limit, a JQL search over runs. The Bridge enforces limits on the machine's own computer. 137 tests, 93.6% line coverage (Cloud and Bridge), CI. | 15 Dec 2026: Try a sample, PLAT-33559; a question answered in the panel, PLAT-33545; a fresh install on a brand-new demo site under a second account, install link to run record in about a minute (one-atlas-itio, PLAT-33510) |
+| Design | One panel on every work item: pick a job, read in one sentence what the machine will do, assign, watch, answer. The same sentence appears on Rovo's card, to MCP agents and in the run record. | 15 Dec 2026: Rovo's card, PLAT-33546 |
+| Potential Impact | [The problem](#the-problem) above. Even your own laptop becomes a machine in the optional step. | 15 Dec 2026: a Smart Lamp test rig, PLAT-33556 |
+| Innovation | Machines are Jira assignees (`rovo:agentConnector`). They give people work back as blocking tasks, close those tasks themselves when they can see the step done, and send a repeat problem to whoever fixed it last time. | 15 Dec 2026: help request closed by the rig, PLAT-33549 |
+| Presentation | [The video](https://youtu.be/st67qyx_zyo). | |
 
-Built-in connectors: `benchmark` (any computer: processor benchmark, mains vs battery comparison) and `openfoam` (a Simulation Server running OpenFOAM's lid-driven cavity flow).
+### FAQ
+
+- **Isn't this a booking app?** Booking holds the machine. Legion gives it the ticket: the machine runs the job, asks a person when it needs one, and records what happened.
+- **Isn't this a job runner, like CI?** CI runs code on servers you set up for it. Legion makes the machines a team shares (test rigs, simulation servers, computers) into Jira teammates: they take jobs from work items, give the hands-on steps to people, and refuse anything beyond their owner's limits.
+- **Isn't this logging machine data into Jira?** Data apps send readings to Jira. Here the machine takes work from Jira and gives work back.
+- **Isn't this another agent-approval app?** Approval is one safety step in Legion. What's new is what gets approved: real work on a real machine, which can stop and ask a person for help.
+- **Does it need Rovo?** Yes: Legion's machines join Jira as Rovo agents, so the site needs Rovo. Atlassian's demo sites and Teamwork Collection plans have it; a free developer site doesn't, and Legion says so before making anything.
+- **Why does Legion have its own cloud?** A run can take hours and needs a live connection to the machine's computer; Forge functions are short-lived. See [How it is built](#how-it-is-built).
 
 ## How it is built
 
@@ -69,27 +98,57 @@ MCP clients ──Atlassian MCP──▶ Forge functions ──Forge Remote─�
 
 | Part | What it is |
 |---|---|
-| [`forge/`](forge) | The Forge app: one `rovo:agentConnector` agent per machine type (Test Rig, Simulation Server, Computer), the Legion Dispatcher Rovo agent, the MCP tools (`rovo:mcp`), Legion's panel on every work item, the admin page, the run data that Jira search indexes (`jira:entityProperty`), and Jira event triggers. |
-| [`cloud/`](cloud) | Legion Cloud: Node.js and SQLite, one tenant per Jira site. It serves the A2A agents, runs the job engine (pools, queues, approval, limits, questions, help requests, faults and repair tickets), writes the run records, and holds the Bridges' connections. |
+| [`forge/`](forge) | The Forge app: one `rovo:agentConnector` agent per machine type (Test Rig, Simulation Server, Computer), the Legion Dispatcher Rovo agent, the MCP tools (`rovo:mcp`), Legion's panel on every work item (`jira:issueContext`), the admin page (`jira:adminPage`), the run data Jira search indexes (`jira:entityProperty`), and Jira event triggers. |
+| [`cloud/`](cloud) | Legion Cloud: Node.js and SQLite, one tenant per Jira site. It serves the A2A agents, runs the job engine (pools, queues, approval, limits, questions, help requests, faults and repair tickets), writes the run records, hosts the practice machines, and holds the Bridges' connections. |
 | [`bridge/`](bridge) | `legion-bridge` ([npm](https://www.npmjs.com/package/legion-bridge)): runs next to the machines. It pairs with a one-time code, dials out (no open ports), checks every value against the owner's connector, and runs the jobs. |
 | [`protocol/`](protocol) | The messages between the Bridge and Legion Cloud, with validators. |
 | [`skills/legion/`](skills/legion) | The agent skill for MCP clients. |
 
-Security in short: the Bridge only dials out, and a machine's limits are enforced on its own computer, so nothing sent from Jira can raise them. Jira's calls to Legion Cloud are signed by Forge and checked. Each Bridge has its own credential, stored readable by its user only where the system supports it. A new machine takes no work until a Jira admin approves it.
+**Why there is a cloud.** A machine's job can take minutes or hours, it needs a live connection to the computer next to the machine, and it must keep going when nobody has Jira open. Forge functions are short-lived and can't hold a connection open, so Legion Cloud holds the Bridges' connections and the running jobs, and Jira calls it over Forge Remote.
+
+**Security in short.** The Bridge only dials out, so nothing connects in to your network. Legion sends a job name and values, never commands, and a machine's limits are enforced on its own computer, so nothing sent from Jira, or from our cloud, can raise them. Jira's calls to Legion Cloud are signed by Forge and checked. Each Bridge has its own credential. A new machine takes no work until a Jira admin approves it, and a Jira admin can narrow a machine's limits but never widen them. What Legion Cloud stores is listed in [PRIVACY.md](PRIVACY.md).
+
+## Usage guide
+
+- **People:** open **Legion** in a work item's right-hand column, choose a machine type and job, and assign. Answer the machine's questions in the same panel. Help requests land on your board as ordinary Jira tasks.
+- **Automation rules:** set the assignee to a machine type. The job saved on the work item runs.
+- **Rovo:** the **Legion Dispatcher** agent lists the machines you can use and assigns work items to them as you.
+- **Coding agents:** five MCP tools, `list_machines`, `run_on_machine`, `get_run_result`, `suggest_answer` and `get_machine_history`, used as described in [`skills/legion/SKILL.md`](skills/legion/SKILL.md). Agents propose runs and suggest answers, each with its reason; a person approves. The run record names both: "Proposed by <agent> (AI agent), acting for <person> · approved by <person>".
+- **A real test rig:** [`examples/smart-lamp`](examples/smart-lamp) is the rig in the video: an Arduino lamp, toggled over Bluetooth and watched by a camera, which asks a person to press the lamp's pairing button, sees the press and closes that task itself.
+- **Your own machine:** any command-line tool can be a machine. Describe its jobs, values and limits in a connector file, add it with `legion-bridge add ./connector.json`, and it talks back to Jira with lines such as `@legion progress`, `@legion ask`, `@legion help`, `@legion helped` and `@legion attach`. See [`bridge/README.md`](bridge/README.md). Built-in connectors: `benchmark` (any computer) and `openfoam` (OpenFOAM's lid-driven cavity flow).
+
+## Quality
+
+- 137 tests: Legion Cloud and the Bridge end to end against a fake Jira, and the Forge app's server code. Line coverage is 93.6% for Cloud and Bridge and 97.8% for the Forge server code (UI files not counted).
+- CI on every push: type check, tests with coverage, `npm audit` and a secret scan.
+- An uptime check calls Legion Cloud's `/healthz` every 10 minutes; it fails if a site's practice machine is offline.
+
+**Known issues**
+
+- `npm audit` reports 8 moderate advisories in `forge/`, all in the dependencies of `@forge/manifest`, Atlassian's manifest tooling (pulled in by `@forge/api` and `@forge/bridge`). Legion Cloud and the Bridge have none.
+- **A question left unanswered for over an hour.** While a machine waits for an answer, Jira keeps checking on the run, about twice a minute. After about an hour it stops (measured 15 Dec 2026: 03:21 to 04:25 UTC), and Jira's **Agent sessions** list then shows the session as *Needs input* even after the run ends. Legion's panel and the run record on the work item still show the true outcome (that run ended Done).
+- The **Test Rig** type needs real hardware next to a computer running `legion-bridge`; there is no practice Test Rig.
+- **The Smart Lamp's bug is planted on purpose**, so the demo can be repeated; the firmware says so ([`examples/smart-lamp`](examples/smart-lamp)). The fix in the video was written by a coding agent from Legion's run result, and the rerun proved it: *"Smart Lamp v2.3.1: 50 of 50 toggles OK, each confirmed by the camera."*
+
+## What's next
+
+- A dashboard gadget that shows where each machine's time goes: running, waiting for a person, out of service.
+- More ready-made connectors for common lab equipment: instruments with standard command protocols, and serial command sets.
+- A Marketplace listing, so teams can install Legion without the developer link.
 
 ## Develop
 
-Node.js 24+ (TypeScript runs directly, no build step for Cloud).
+Node.js 24+ (TypeScript runs directly; no build step for Legion Cloud).
 
 ```sh
 npm install && npm --prefix forge install
-npm test               # 121 tests: Cloud and Bridge end to end, and Forge
+npm test               # Cloud and Bridge end to end, and Forge
 npm run coverage       # line and branch coverage
 npm run typecheck
 ```
 
-Deploy scripts: `deploy/azure.sh` (Legion Cloud on a Linux VM, behind Caddy) and `deploy/forge.sh` (the Forge app; it reads Forge credentials from a local `.env` that is never committed). CI (`.github/workflows/ci.yml`) runs the type check, the tests with coverage, `npm audit` and a secret scan.
+Deploy scripts: `deploy/azure.sh` (Legion Cloud on a Linux VM, behind Caddy) and `deploy/forge.sh` (the Forge app). Both read their credentials from a local `.env` that is never committed.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE), [PRIVACY.md](PRIVACY.md) and [TERMS.md](TERMS.md).
