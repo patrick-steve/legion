@@ -176,9 +176,10 @@ test("the card a person confirms shows what the machine will do, and it must be 
       method === "GET" && path.includes("properties=") ? { status: 200, body: { fields: {}, properties: { "legion-job": saved } } } : base(method, path, body);
     return { result: await assignToMachine({ issueKey: "PLAT-8", machine: "Simulation Server", plan }, { jira, cloud, accountId: "user-1" }), calls };
   };
-  const shown = await run(`  ${sentence.toUpperCase()}  `); // spacing and case don't matter
+  // Rovo rewords it (live, PLAT-33546); the values must not change.
+  const shown = await run("A free Simulation Server will run the lid-driven cavity flow at Reynolds number 100 on a 20 × 20 grid until t = 0.5 s, using a 0.005 s time step.");
   assert.equal(shown.result.ok, true, shown.result.message);
-  const other = await run("A free Simulation Server will run the lid-driven cavity flow at Reynolds number 2,000.");
+  const other = await run("A free Simulation Server will run the lid-driven cavity flow at Reynolds number 2,000 on a 20 × 20 grid to t = 0.5 s, with a 0.005 s time step.");
   assert.equal(other.result.ok, false);
   assert.match(other.result.message, /^What the machine will do is: A free Simulation Server .* That isn't what you were shown, so PLAT-8 was not assigned\./);
   assert.equal(other.calls.some((call) => call.method === "PUT"), false);
