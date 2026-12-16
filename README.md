@@ -2,7 +2,7 @@
 
 **Assign Jira work to your team's machines.**
 
-[![CI](https://github.com/patrick-steve/legion/actions/workflows/ci.yml/badge.svg)](https://github.com/patrick-steve/legion/actions/workflows/ci.yml) · coverage 93.6% · [![npm](https://img.shields.io/npm/v/legion-bridge)](https://www.npmjs.com/package/legion-bridge) · MIT
+[![CI](https://github.com/patrick-steve/legion/actions/workflows/ci.yml/badge.svg)](https://github.com/patrick-steve/legion/actions/workflows/ci.yml) · coverage 93.7% · [![npm](https://img.shields.io/npm/v/legion-bridge)](https://www.npmjs.com/package/legion-bridge) · MIT
 
 **Codegeist 2026 · Apps for Specialized Industries · also entered for Best Agents and Best app with Atlassian MCP.**
 
@@ -85,7 +85,7 @@ Ask it to run something on the Simulation Server for a work item. It proposes th
 
 | Criterion | Where to see it | In the video | Checked on a live site |
 |---|---|---|---|
-| Technological Implementation | Steps 3–7: a real OpenFOAM run on Legion's own server, a question in the middle of a run, a refusal at the owner's limit, a JQL search over runs. The Bridge enforces limits on the machine's own computer. 141 tests, 93.6% line coverage (Cloud and Bridge), CI. | 2:32 (an agent proposes, a person approves, the rig runs it, the fix passes 50 of 50); 4:13 (the limit enforced on the machine) | 15 Dec 2026: Try a sample, PLAT-33559; a question answered in the panel, PLAT-33545; a fresh install on a brand-new demo site under a second account, install link to run record in about a minute (one-atlas-itio, PLAT-33510) |
+| Technological Implementation | Steps 3–7: a real OpenFOAM run on Legion's own server, a question in the middle of a run, a refusal at the owner's limit, a JQL search over runs. The Bridge enforces limits on the machine's own computer. 141 tests, 93.7% line coverage (Cloud and Bridge), CI. | 2:32 (an agent proposes, a person approves, the rig runs it, the fix passes 50 of 50); 4:13 (the limit enforced on the machine) | 15 Dec 2026: Try a sample, PLAT-33559; a question answered in the panel, PLAT-33545; a fresh install on a brand-new demo site under a second account, install link to run record in about a minute (one-atlas-itio, PLAT-33510) |
 | Design | One panel on every work item: pick a job, read in one sentence what the machine will do, assign, watch, answer. The same sentence appears on Rovo's card, to MCP agents and in the run record. | 1:45 (install, Try a sample, add a machine); 4:23 (every run in JQL) | 15 Dec 2026: Rovo's card, PLAT-33546 |
 | Potential Impact | [The problem](#the-problem) above, with [sources](#sources). Your own laptop becomes a machine in [See a machine give you a task](#see-a-machine-give-you-a-task-about-3-minutes-your-laptop). | 0:04 (the problem); 1:00 (machines already in Atlassian); 3:27 (about 4 minutes from first run to a passing release test) | 15 Dec 2026: a Smart Lamp test rig, PLAT-33556 |
 | Innovation | Machines are Jira assignees (`rovo:agentConnector`). They give people work back as blocking tasks, close those tasks themselves when they can see the step done, and send a repeat problem to whoever fixed it last time. Try it yourself in [See a machine give you a task](#see-a-machine-give-you-a-task-about-3-minutes-your-laptop). | 0:46 (a machine gives a person a task, sees it done, closes it); 3:55 (the laptop's unplug task closes itself) | 15 Dec 2026: help request closed by the rig, PLAT-33549 |
@@ -130,9 +130,9 @@ MCP clients ──Atlassian MCP──▶ Forge functions ──Forge Remote─�
 
 ## Quality
 
-- 141 tests: Legion Cloud and the Bridge end to end against a fake Jira, and the Forge app's server code. Line coverage is 93.6% for Cloud and Bridge and 97.8% for the Forge server code (UI files not counted).
+- 141 tests: Legion Cloud and the Bridge end to end against a fake Jira, and the Forge app's server code. Line coverage is 93.7% for Cloud and Bridge and 97.8% for the Forge server code (UI files not counted).
 - CI on every push: type check, tests with coverage, `npm audit` and a secret scan.
-- An uptime check calls Legion Cloud's `/healthz` every 10 minutes; it fails if a site's practice machine is offline.
+- An outside uptime monitor calls Legion Cloud's `/healthz` every 5 minutes and emails us if it fails, including when a site's practice machine is offline.
 
 **Known issues**
 
